@@ -110,22 +110,13 @@ fn test_global_init() {
   bd_test_helpers_core::test_global_init();
 }
 
-#[test]
-fn export_browser_counted_workflow_fixture() {
-  let a = state("A");
-  let b = state("B");
-  let c = state("C");
-  let a = a.declare_transition_with_actions(
-    &b,
-    rule!(message_equals("foo"); times 2),
-    &[make_emit_counter_action("hits", metric_value(1), vec![])],
-  );
-  let b = b.declare_transition_with_actions(
-    &c,
-    rule!(message_equals("bar")),
-    &[make_emit_counter_action("done", metric_value(1), vec![])],
-  );
-  let proto = WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build();
+// Keep the native event clock, protobuf bytes, actions, and run states in one exported case.
+fn browser_workflow_fixture(
+  proto: workflow_proto::Workflow,
+  source: &str,
+  events: &[(&str, i64, &[&str])],
+) -> Value {
+  let id = proto.id.clone();
   let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
   let mut workflow = AnnotatedWorkflow::new(config);
   let wire = workflow_proto::WorkflowsConfiguration {
@@ -134,14 +125,9 @@ fn export_browser_counted_workflow_fixture() {
   };
   let base_time = datetime!(2023-01-01 00:00 UTC);
   let base_ms = base_time.unix_timestamp() * 1000;
-  let events = [
-    ("foo", base_ms, Vec::<String>::new()),
-    ("foo", base_ms + 100, vec!["metric:hits:1".to_string()]),
-    ("bar", base_ms + 200, vec!["metric:done:1".to_string()]),
-  ];
   let mut output = Vec::new();
-  for (message, now_ms, expected_actions) in events {
-    let now = base_time + (now_ms - base_ms).milliseconds();
+  for &(message, offset_ms, expected_actions) in events {
+    let now = base_time + offset_ms.milliseconds();
     let result = workflow.process_log(TestLog::new(message).with_occurred_at(now).with_now(now));
     let actions: Vec<String> = result
       .triggered_actions
@@ -162,20 +148,71 @@ fn export_browser_counted_workflow_fixture() {
       .collect();
     output.push(json!({
       "message": message,
-      "nowMs": now_ms,
+      "nowMs": base_ms + offset_ms,
       "actions": actions,
       "runs": runs,
     }));
   }
-  let fixture = json!({
-    "id": "native-counted",
-    "source": "bd-workflows/src/workflow_test.rs::export_browser_counted_workflow_fixture",
+  json!({
+    "id": id,
+    "source": source,
     "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
     "events": output,
-  });
-  if let Ok(path) = std::env::var("BROWSER_CONFORMANCE_OUT") {
+  })
+}
+
+fn maybe_write_browser_fixture(env_key: &str, fixture: &Value) {
+  if let Ok(path) = std::env::var(env_key) {
     std::fs::write(path, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
   }
+}
+
+#[test]
+fn export_browser_counted_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition_with_actions(
+    &b,
+    rule!(message_equals("foo"); times 2),
+    &[make_emit_counter_action("hits", metric_value(1), vec![])],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("bar")),
+    &[make_emit_counter_action("done", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_counted_workflow_fixture",
+    &[
+      ("foo", 0, &[]),
+      ("foo", 100, &["metric:hits:1"]),
+      ("bar", 200, &["metric:done:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_COUNTED_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_timeout_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("foo")));
+  let b = b.with_timeout(
+    &c,
+    1.seconds(),
+    &[make_emit_counter_action("expired", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-timeout", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_timeout_workflow_fixture",
+    &[("foo", 0, &[]), ("noise", 1000, &["metric:expired:1"])],
+  );
+  maybe_write_browser_fixture("BROWSER_TIMEOUT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
