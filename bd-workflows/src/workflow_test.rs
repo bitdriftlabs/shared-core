@@ -216,6 +216,32 @@ fn export_browser_timeout_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_parallel_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("hit")),
+    &[make_emit_counter_action("hits", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-parallel", &[&a, &b, &c])
+    .with_parallel_execution(Some(3))
+    .build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_parallel_workflow_fixture",
+    &[
+      ("start", 0, &[]),
+      ("start", 100, &[]),
+      ("hit", 200, &["metric:hits:1", "metric:hits:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_PARALLEL_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn command_details_encode_selectors_and_escape_strings() {
   let text = (0 ..= 127).map(char::from).collect::<String>()
     + "\u{e9}\u{2028}\u{2029}\u{1f680}\",\"injected\":true";
