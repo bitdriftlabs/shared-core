@@ -29,6 +29,8 @@ use crate::workflow::{
   WorkflowResultStats,
   command_details,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use bd_log_matcher::builder::{field_equals, message_equals};
 use bd_log_matcher::matcher::MatchContext;
 use bd_log_primitives::tiny_set::{TinyMap, TinySet};
@@ -94,7 +96,7 @@ use bd_test_helpers::workflow::{
 };
 use bd_workflow_stats::workflow::{WorkflowDebugStateKey, WorkflowDebugTransitionType};
 use pretty_assertions::assert_eq;
-use protobuf::MessageField;
+use protobuf::{Message, MessageField};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
@@ -106,6 +108,74 @@ use transition_extension::sankey_diagram_value_extraction::Value_type;
 #[ctor::ctor(unsafe)]
 fn test_global_init() {
   bd_test_helpers_core::test_global_init();
+}
+
+#[test]
+fn export_browser_counted_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition_with_actions(
+    &b,
+    rule!(message_equals("foo"); times 2),
+    &[make_emit_counter_action("hits", metric_value(1), vec![])],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("bar")),
+    &[make_emit_counter_action("done", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let mut workflow = AnnotatedWorkflow::new(config);
+  let wire = workflow_proto::WorkflowsConfiguration {
+    workflows: vec![proto],
+    ..Default::default()
+  };
+  let base_time = datetime!(2023-01-01 00:00 UTC);
+  let base_ms = base_time.unix_timestamp() * 1000;
+  let events = [
+    ("foo", base_ms, Vec::<String>::new()),
+    ("foo", base_ms + 100, vec!["metric:hits:1".to_string()]),
+    ("bar", base_ms + 200, vec!["metric:done:1".to_string()]),
+  ];
+  let mut output = Vec::new();
+  for (message, now_ms, expected_actions) in events {
+    let now = base_time + (now_ms - base_ms).milliseconds();
+    let result = workflow.process_log(TestLog::new(message).with_occurred_at(now).with_now(now));
+    let actions: Vec<String> = result
+      .triggered_actions
+      .iter()
+      .map(|action| match action {
+        TriggeredAction::EmitMetric(metric) | TriggeredAction::EmitMetricParallelRun(metric) => {
+          let ValueIncrement::Fixed(value) = &metric.increment else {
+            panic!("fixture only supports fixed metrics");
+          };
+          format!("metric:{}:{value}", metric.id)
+        },
+        _ => panic!("unexpected fixture action"),
+      })
+      .collect();
+    assert_eq!(actions, expected_actions);
+    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
+      .map(|index| workflow.traversals_state_list(index))
+      .collect();
+    output.push(json!({
+      "message": message,
+      "nowMs": now_ms,
+      "actions": actions,
+      "runs": runs,
+    }));
+  }
+  let fixture = json!({
+    "id": "native-counted",
+    "source": "bd-workflows/src/workflow_test.rs::export_browser_counted_workflow_fixture",
+    "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
+    "events": output,
+  });
+  if let Ok(path) = std::env::var("BROWSER_CONFORMANCE_OUT") {
+    std::fs::write(path, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
+  }
 }
 
 #[test]
