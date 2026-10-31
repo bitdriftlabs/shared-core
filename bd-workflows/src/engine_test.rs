@@ -27,6 +27,7 @@ use crate::workflow::{
 };
 use crate::{engine_assert_active_run_traversals, engine_assert_active_runs};
 use assert_matches::assert_matches;
+use base64::Engine as _;
 use bd_api::TriggerUploadStreaming;
 use bd_api::upload::IntentDecision;
 use bd_client_stats_store::Collector;
@@ -119,6 +120,129 @@ use std::vec;
 use time::OffsetDateTime;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
+
+#[tokio::test]
+async fn export_browser_configuration_replacement_fixture() {
+  use bd_proto::protos::workflow::workflow as workflow_proto;
+  use protobuf::Message as _;
+  use serde_json::json;
+
+  let terminal = state("end");
+  let waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("finish")));
+  let initial = state("start").declare_transition(&waiting, rule!(message_equals("hit"); times 2));
+  let changed =
+    state("start").declare_transition(&waiting, rule!(message_equals("new-hit"); times 2));
+  let original_proto =
+    WorkflowBuilder::new("replacement", &[&initial, &waiting, &terminal]).build();
+  let changed_proto = WorkflowBuilder::new("replacement", &[&changed, &waiting, &terminal]).build();
+  let original_config = Config::new(original_proto.clone(), WorkflowDebugMode::None).unwrap();
+  let changed_config = Config::new(changed_proto.clone(), WorkflowDebugMode::None).unwrap();
+  let encode = |proto| {
+    base64::engine::general_purpose::STANDARD.encode(
+      workflow_proto::WorkflowsConfiguration {
+        workflows: vec![proto],
+        ..Default::default()
+      }
+      .write_to_bytes()
+      .unwrap(),
+    )
+  };
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![original_config.clone()],
+    ))
+    .await;
+  let mut steps = Vec::new();
+  macro_rules! record {
+    ($op:expr, $expected:expr) => {{
+      let runs: Vec<_> = engine
+        .state
+        .workflows
+        .first()
+        .map(|workflow| {
+          workflow
+            .runs()
+            .iter()
+            .map(|run| {
+              run
+                .traversals
+                .iter()
+                .map(|traversal| {
+                  json!({
+                    "state": engine.configs[0].inner().states()[traversal.state_index].id(),
+                    "counts": traversal.matched_logs_counts,
+                  })
+                })
+                .collect::<Vec<_>>()
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+      assert_eq!(runs, $expected);
+      steps.push(json!({ "operation": $op, "runs": runs }));
+    }};
+  }
+
+  engine.process_log(TestLog::new("hit"));
+  record!("log:hit", vec![vec![json!({"state":"start","counts":[1]})]]);
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![original_config.clone()],
+  ));
+  record!(
+    "config:original",
+    vec![vec![json!({"state":"start","counts":[1]})]]
+  );
+  engine.process_log(TestLog::new("hit"));
+  record!(
+    "log:hit",
+    vec![
+      vec![json!({"state":"start","counts":[0]})],
+      vec![json!({"state":"waiting","counts":[0]})]
+    ]
+  );
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![changed_config.clone()],
+  ));
+  record!("config:changed", Vec::<Vec<serde_json::Value>>::new());
+  engine.process_log(TestLog::new("hit"));
+  record!("log:hit", vec![vec![json!({"state":"start","counts":[0]})]]);
+  engine.process_log(TestLog::new("new-hit"));
+  record!(
+    "log:new-hit",
+    vec![vec![json!({"state":"start","counts":[1]})]]
+  );
+  engine.process_log(TestLog::new("new-hit"));
+  record!(
+    "log:new-hit",
+    vec![
+      vec![json!({"state":"start","counts":[0]})],
+      vec![json!({"state":"waiting","counts":[0]})]
+    ]
+  );
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![],
+  ));
+  record!("config:empty", Vec::<Vec<serde_json::Value>>::new());
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![original_config],
+  ));
+  record!("config:original", Vec::<Vec<serde_json::Value>>::new());
+
+  if let Ok(path) = std::env::var("BROWSER_CONFIG_REPLACEMENT_FIXTURE_OUT") {
+    std::fs::write(
+      path,
+      serde_json::to_vec_pretty(&json!({
+        "source": "bd-workflows/src/engine_test.rs::export_browser_configuration_replacement_fixture",
+        "originalWorkflowBytesBase64": encode(original_proto),
+        "changedWorkflowBytesBase64": encode(changed_proto),
+        "steps": steps,
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  }
+}
 
 pub(super) fn workflow_command_rule() -> Rule {
   Rule {
