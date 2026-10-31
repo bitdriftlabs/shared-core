@@ -31,7 +31,12 @@ use crate::workflow::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use bd_log_matcher::builder::{field_double_equals, field_equals, message_equals};
+use bd_log_matcher::builder::{
+  field_double_equals,
+  field_equals,
+  message_equals,
+  message_regex_matches,
+};
 use bd_log_matcher::matcher::MatchContext;
 use bd_log_primitives::tiny_set::{TinyMap, TinySet};
 use bd_log_primitives::{
@@ -528,6 +533,32 @@ fn export_browser_json_path_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_JSON_PATH_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_regex_workflow_fixture() {
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(message_regex_matches(r"(?i)^err(or)?[0-9]{2}$")),
+    &[make_emit_counter_action("regex", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-regex", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_regex_workflow_fixture",
+    &[
+      ("err12", 0, 0, &["metric:regex:1"]),
+      ("ERROR34", 100, 100, &["metric:regex:1"]),
+      ("error5", 200, 200, &[]),
+      ("error56", 300, 300, &["metric:regex:1"]),
+      ("xxerror78", 400, 400, &[]),
+      ("error99\n", 500, 500, &[]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_REGEX_FIXTURE_OUT", &fixture);
 }
 
 #[test]
