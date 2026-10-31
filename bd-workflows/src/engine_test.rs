@@ -97,6 +97,7 @@ use bd_test_helpers::workflow::{
   extract_metric_tag,
   extract_metric_value,
   make_emit_counter_action,
+  make_emit_histogram_action,
   make_emit_sankey_action,
   make_flush_buffers_action,
   make_generate_log_action_proto,
@@ -4780,6 +4781,58 @@ async fn test_exclusive_workflow_potential_fork() {
   // an initial state `A` to `B`. In this case, the workflow advances using `C` to `D` transition.
   engine.process_log(TestLog::new("foo"));
   engine_assert_active_runs!(engine; 0; "A", "D");
+}
+
+#[tokio::test]
+async fn export_browser_histogram_fixture() {
+  use bd_proto::protos::workflow::workflow as workflow_proto;
+  use protobuf::Message as _;
+  use serde_json::json;
+
+  let terminal = state("terminal");
+  let start = state("start").declare_transition_with_actions(
+    &terminal,
+    rule!(message_equals("sample")),
+    &[make_emit_histogram_action(
+      "sample_duration_ms",
+      extract_metric_value("duration_ms"),
+      vec![metric_tag("source", "web")],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-histogram", &[&start, &terminal]).build();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![Config::new(proto.clone(), WorkflowDebugMode::None).unwrap()],
+    ))
+    .await;
+  engine.process_log(TestLog::new("ignore"));
+  engine.process_log(TestLog::new("sample").with_tags(labels! { "duration_ms" => "2.5" }));
+  setup.collector.assert_workflow_histogram_observed(
+    2.5,
+    "sample_duration_ms",
+    labels! { "source" => "web" },
+  );
+
+  if let Ok(path) = std::env::var("BROWSER_HISTOGRAM_FIXTURE_OUT") {
+    let wire = workflow_proto::WorkflowsConfiguration {
+      workflows: vec![proto],
+      ..Default::default()
+    };
+    std::fs::write(
+      path,
+      serde_json::to_vec_pretty(&json!({
+        "source": "bd-workflows/src/engine_test.rs::export_browser_histogram_fixture",
+        "workflowBytesBase64": base64::engine::general_purpose::STANDARD.encode(wire.write_to_bytes().unwrap()),
+        "steps": [
+          {"message":"ignore", "fields":{}, "actions":[]},
+          {"message":"sample", "fields":{"duration_ms":"2.5"}, "actions":["histogram:sample_duration_ms:2.5"]},
+        ],
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  }
 }
 
 fn sankey_workflow_proto() -> bd_proto::protos::workflow::workflow::Workflow {
