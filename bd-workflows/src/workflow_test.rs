@@ -147,6 +147,30 @@ fn test_global_init() {
 type BrowserFixtureInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>);
 type BrowserFixtureRollInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>, u32);
 
+fn browser_lcg_events<'a>(
+  messages: &[&'a str],
+  prefix: &[&'a str],
+  count: usize,
+) -> Vec<BrowserFixtureRollInput<'a>> {
+  let mut seed = 0x1bad_f00d_u64;
+  (0 .. count)
+    .map(|index| {
+      // Fixed LCG sequence gives the browser test varied transitions without flaky random input.
+      seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+      let selected =
+        usize::try_from((seed >> 32) % u64::try_from(messages.len()).unwrap()).unwrap();
+      let message = prefix.get(index).copied().unwrap_or(messages[selected]);
+      let now_ms = i64::try_from(index).unwrap() * 17;
+      let occurred_ms = if index % 11 == 0 {
+        now_ms - 250
+      } else {
+        now_ms
+      };
+      (message, now_ms, occurred_ms, &[][..], None, 0)
+    })
+    .collect()
+}
+
 fn browser_workflow_fixture(
   proto: workflow_proto::Workflow,
   source: &str,
@@ -464,6 +488,51 @@ fn export_browser_parallel_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_PARALLEL_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_long_parallel_count_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("hit"); times 2),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-long-parallel-count", &[&a, &b, &c])
+    .with_parallel_execution(Some(3))
+    .build();
+  let events = browser_lcg_events(
+    &["start", "hit", "noise"],
+    &["start", "start", "hit", "hit"],
+    128,
+  );
+  let fixture = browser_workflow_fixture_with_roll(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_long_parallel_count_workflow_fixture",
+    &events,
+    false,
+  );
+  let output = fixture["events"].as_array().unwrap();
+  let mut observed_parallel_completion = false;
+  for event in output {
+    let message = event["message"].as_str().unwrap();
+    let actions = event["actions"].as_array().unwrap();
+    assert!(actions.len() <= 3);
+    observed_parallel_completion |= actions.len() > 1;
+    for action in actions {
+      assert_eq!(message, "hit");
+      assert_eq!(action.as_str(), Some("metric:completed:1"));
+    }
+  }
+  assert!(observed_parallel_completion);
+  maybe_write_browser_fixture("BROWSER_LONG_PARALLEL_COUNT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
@@ -1400,22 +1469,7 @@ fn export_browser_long_branch_loop_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-long-branch-loop", &[&a, &b, &c]).build();
-  let messages = ["start", "repeat", "finish", "noise"];
-  let mut seed = 0x1bad_f00d_u64;
-  let events: Vec<BrowserFixtureRollInput<'_>> = (0 .. 128)
-    .map(|index| {
-      // Fixed LCG sequence gives the browser test varied transitions without flaky random input.
-      seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-      let message = messages[usize::try_from((seed >> 32) & 3).unwrap()];
-      let now_ms = i64::from(index) * 17;
-      let occurred_ms = if index % 11 == 0 {
-        now_ms - 250
-      } else {
-        now_ms
-      };
-      (message, now_ms, occurred_ms, &[][..], None, 0)
-    })
-    .collect();
+  let events = browser_lcg_events(&["start", "repeat", "finish", "noise"], &[], 128);
   // The native engine supplies the per-event oracle; the checks below assert independent action
   // invariants before the fixture is exported for browser checkpoint comparison.
   let fixture = browser_workflow_fixture_with_roll(
