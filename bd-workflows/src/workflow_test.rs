@@ -186,19 +186,7 @@ fn browser_workflow_fixture_with_roll(
       log = log.with_tags(labels! { "user" => user });
     }
     let result = workflow.process_log_with_roll(log, sampled_roll);
-    let actions: Vec<String> = result
-      .triggered_actions
-      .iter()
-      .map(|action| match action {
-        TriggeredAction::EmitMetric(metric) | TriggeredAction::EmitMetricParallelRun(metric) => {
-          let ValueIncrement::Fixed(value) = &metric.increment else {
-            panic!("fixture only supports fixed metrics");
-          };
-          format!("metric:{}:{value}", metric.id)
-        },
-        _ => panic!("unexpected fixture action"),
-      })
-      .collect();
+    let actions = browser_fixture_metric_actions(&result);
     assert_eq!(actions, expected_actions);
     let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
       .map(|index| workflow.traversals_state_list(index))
@@ -238,6 +226,22 @@ fn browser_workflow_fixture_with_roll(
     "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
     "events": output,
   })
+}
+
+fn browser_fixture_metric_actions(result: &WorkflowResult<'_>) -> Vec<String> {
+  result
+    .triggered_actions
+    .iter()
+    .map(|action| match action {
+      TriggeredAction::EmitMetric(metric) | TriggeredAction::EmitMetricParallelRun(metric) => {
+        let ValueIncrement::Fixed(value) = &metric.increment else {
+          panic!("fixture only supports fixed metrics");
+        };
+        format!("metric:{}:{value}", metric.id)
+      },
+      _ => panic!("unexpected fixture action"),
+    })
+    .collect()
 }
 
 fn maybe_write_browser_fixture(env_key: &str, fixture: &Value) {
@@ -600,6 +604,105 @@ fn export_browser_default_string_value_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_DEFAULT_STRING_VALUE_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_new_session_workflow_fixture() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(message_equals("foo")),
+    &[make_emit_counter_action("log", metric_value(1), vec![])],
+  );
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    make_on_new_session_rule(),
+    &[make_emit_counter_action("session", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-new-session", &[&a, &b, &c]).build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let mut workflow = AnnotatedWorkflow::new(config);
+  let wire = workflow_proto::WorkflowsConfiguration {
+    workflows: vec![proto],
+    ..Default::default()
+  };
+  let base_time = datetime!(2023-01-01 00:00 UTC);
+  let base_ms = base_time.unix_timestamp() * 1000;
+  let mut prior_session = "";
+  let mut output = Vec::new();
+  for (message, offset_ms, session_id, expected_actions) in [
+    (
+      "foo",
+      0,
+      "session-1",
+      &["metric:session:1", "metric:log:1"][..],
+    ),
+    ("foo", 100, "session-1", &[][..]),
+    (
+      "foo",
+      200,
+      "session-2",
+      &["metric:session:1", "metric:log:1"][..],
+    ),
+    ("other", 300, "session-2", &[][..]),
+  ] {
+    let now = base_time + offset_ms.milliseconds();
+    let make_log = || {
+      TestLog::new(message)
+        .with_occurred_at(now)
+        .with_now(now)
+        .with_session(session_id)
+    };
+    let mut actions = Vec::new();
+    if prior_session != session_id {
+      workflow.workflow.remove_all_runs();
+      actions.extend(browser_fixture_metric_actions(
+        &workflow.process_session_start(make_log()),
+      ));
+      prior_session = session_id;
+    }
+    actions.extend(browser_fixture_metric_actions(
+      &workflow.process_log(make_log()),
+    ));
+    assert_eq!(actions, expected_actions);
+    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
+      .map(|index| workflow.traversals_state_list(index))
+      .collect();
+    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
+      .runs()
+      .iter()
+      .map(|run| {
+        run
+          .traversals
+          .iter()
+          .map(|traversal| {
+            traversal
+              .extractions
+              .fields
+              .iter()
+              .map(|(k, v)| (k.clone(), v.clone()))
+              .collect()
+          })
+          .collect()
+      })
+      .collect();
+    output.push(json!({
+      "message": message,
+      "sessionId": session_id,
+      "nowMs": base_ms + offset_ms,
+      "occurredAtMs": base_ms + offset_ms,
+      "actions": actions,
+      "runs": runs,
+      "savedFields": saved_fields,
+    }));
+  }
+  let fixture = json!({
+    "id": "native-new-session",
+    "source": "bd-workflows/src/workflow_test.rs::export_browser_new_session_workflow_fixture",
+    "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
+    "events": output,
+  });
+  maybe_write_browser_fixture("BROWSER_NEW_SESSION_FIXTURE_OUT", &fixture);
 }
 
 #[test]
