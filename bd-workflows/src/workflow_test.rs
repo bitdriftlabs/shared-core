@@ -111,10 +111,24 @@ fn test_global_init() {
 }
 
 // Keep the native event clock, protobuf bytes, actions, and run states in one exported case.
+type BrowserFixtureInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>);
+
 fn browser_workflow_fixture(
   proto: workflow_proto::Workflow,
   source: &str,
   events: &[(&str, i64, i64, &[&str])],
+) -> Value {
+  let events = events
+    .iter()
+    .map(|&(message, now_ms, occurred_ms, actions)| (message, now_ms, occurred_ms, actions, None))
+    .collect::<Vec<_>>();
+  browser_workflow_fixture_with_user(proto, source, &events)
+}
+
+fn browser_workflow_fixture_with_user(
+  proto: workflow_proto::Workflow,
+  source: &str,
+  events: &[BrowserFixtureInput<'_>],
 ) -> Value {
   let id = proto.id.clone();
   let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
@@ -126,14 +140,16 @@ fn browser_workflow_fixture(
   let base_time = datetime!(2023-01-01 00:00 UTC);
   let base_ms = base_time.unix_timestamp() * 1000;
   let mut output = Vec::new();
-  for &(message, now_offset_ms, occurred_offset_ms, expected_actions) in events {
+  for &(message, now_offset_ms, occurred_offset_ms, expected_actions, user) in events {
     let now = base_time + now_offset_ms.milliseconds();
     let occurred_at = base_time + occurred_offset_ms.milliseconds();
-    let result = workflow.process_log(
-      TestLog::new(message)
-        .with_occurred_at(occurred_at)
-        .with_now(now),
-    );
+    let mut log = TestLog::new(message)
+      .with_occurred_at(occurred_at)
+      .with_now(now);
+    if let Some(user) = user {
+      log = log.with_tags(labels! { "user" => user });
+    }
+    let result = workflow.process_log(log);
     let actions: Vec<String> = result
       .triggered_actions
       .iter()
@@ -151,12 +167,32 @@ fn browser_workflow_fixture(
     let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
       .map(|index| workflow.traversals_state_list(index))
       .collect();
+    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
+      .runs()
+      .iter()
+      .map(|run| {
+        run
+          .traversals
+          .iter()
+          .map(|traversal| {
+            traversal
+              .extractions
+              .fields
+              .iter()
+              .map(|(k, v)| (k.clone(), v.clone()))
+              .collect()
+          })
+          .collect()
+      })
+      .collect();
     output.push(json!({
       "message": message,
+      "fields": user.map_or_else(|| json!({}), |value| json!({ "user": value })),
       "nowMs": base_ms + now_offset_ms,
       "occurredAtMs": base_ms + occurred_offset_ms,
       "actions": actions,
       "runs": runs,
+      "savedFields": saved_fields,
     }));
   }
   json!({
@@ -343,6 +379,48 @@ fn export_browser_exclusive_reset_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_EXCLUSIVE_RESET_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_saved_run_signature_workflow_fixture() {
+  let mut a = state("A");
+  let mut b = state("B");
+  let mut c = state("C");
+  let d = state("D");
+  a = a.declare_transition_with_extractions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("saved_user", "user")],
+  );
+  b = b.declare_transition(&c, rule!(message_equals("finish")));
+  c = c.declare_transition_with_actions(
+    &d,
+    rule!(message_equals("done")),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-signature", &[&a, &b, &c, &d])
+    .with_parallel_execution(Some(3))
+    .build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_saved_run_signature_workflow_fixture",
+    &[
+      ("start", 0, 0, &[], Some("u1")),
+      ("noop", 100, 100, &[], None),
+      ("finish", 200, 200, &[], None),
+      ("start", 300, 300, &[], Some("u2")),
+      ("noop", 400, 400, &[], None),
+      ("finish", 500, 500, &[], None),
+      ("start", 600, 600, &[], Some("u3")),
+      ("start", 700, 700, &[], Some("u1")),
+      ("done", 800, 800, &["metric:completed:1"], None),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_SAVED_SIGNATURE_FIXTURE_OUT", &fixture);
 }
 
 #[test]
