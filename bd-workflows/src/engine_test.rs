@@ -4782,7 +4782,7 @@ async fn test_exclusive_workflow_potential_fork() {
   engine_assert_active_runs!(engine; 0; "A", "D");
 }
 
-fn sankey_workflow() -> crate::config::Config {
+fn sankey_workflow_proto() -> bd_proto::protos::workflow::workflow::Workflow {
   let mut a = state("A");
   let mut b = state("B");
   let mut c = state("C");
@@ -4818,7 +4818,86 @@ fn sankey_workflow() -> crate::config::Config {
     )],
   );
 
-  WorkflowBuilder::new("1", &[&a, &b, &c, &d]).make_config()
+  WorkflowBuilder::new("1", &[&a, &b, &c, &d]).build()
+}
+
+fn sankey_workflow() -> crate::config::Config {
+  Config::new(sankey_workflow_proto(), WorkflowDebugMode::None).unwrap()
+}
+
+#[tokio::test]
+async fn export_browser_sankey_fixture() {
+  use bd_proto::protos::workflow::workflow as workflow_proto;
+  use protobuf::Message as _;
+  use serde_json::json;
+
+  let proto = sankey_workflow_proto();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![Config::new(proto.clone(), WorkflowDebugMode::None).unwrap()],
+    ))
+    .await;
+  engine
+    .hooks
+    .lock()
+    .awaiting_sankey_upload_intent_decisions
+    .push(Some(IntentDecision::UploadImmediately));
+  let steps = [
+    ("foo", None),
+    ("bar_loop", None),
+    ("bar_loop", None),
+    ("bar_loop", None),
+    (
+      "bar",
+      Some(("field_to_extract_key", "field_to_extract_value")),
+    ),
+    ("dar", Some(("field_to_extract_from", "extracted_value"))),
+  ];
+  for (message, tag) in steps {
+    let log = match tag {
+      Some((key, value)) => TestLog::new(message).with_tags(labels! { key => value }),
+      None => TestLog::new(message),
+    };
+    engine.process_log(log);
+  }
+  1.milliseconds().sleep().await;
+  let upload = engine.hooks.lock().sankey_uploads[0].clone();
+  let nodes: Vec<_> = upload
+    .nodes
+    .iter()
+    .map(|node| node.extracted_value.clone())
+    .collect();
+  assert_eq!(upload.id, "sankey");
+  assert_eq!(
+    nodes,
+    ["first_extracted", "loop", "loop", "field_to_extract_value"]
+  );
+
+  if let Ok(path) = std::env::var("BROWSER_SANKEY_FIXTURE_OUT") {
+    let wire = workflow_proto::WorkflowsConfiguration {
+      workflows: vec![proto],
+      ..Default::default()
+    };
+    std::fs::write(
+      path,
+      serde_json::to_vec_pretty(&json!({
+        "source": "bd-workflows/src/engine_test.rs::export_browser_sankey_fixture",
+        "workflowBytesBase64": base64::engine::general_purpose::STANDARD.encode(wire.write_to_bytes().unwrap()),
+        "steps": [
+          {"message":"foo", "fields":{}},
+          {"message":"bar_loop", "fields":{}},
+          {"message":"bar_loop", "fields":{}},
+          {"message":"bar_loop", "fields":{}},
+          {"message":"bar", "fields":{"field_to_extract_key":"field_to_extract_value"}},
+          {"message":"dar", "fields":{"field_to_extract_from":"extracted_value"}},
+        ],
+        "sankey": {"id":upload.id, "pathId":upload.path_id, "nodes":nodes},
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  }
 }
 
 #[allow(clippy::many_single_char_names)]
