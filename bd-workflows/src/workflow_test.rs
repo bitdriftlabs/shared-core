@@ -424,6 +424,66 @@ fn export_browser_saved_run_signature_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_saved_value_match_workflow_fixture() {
+  use bd_proto::protos::log_matcher::log_matcher::LogMatcher;
+  use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
+    BaseLogMatcher,
+    Matcher,
+    base_log_matcher,
+  };
+  use bd_proto::protos::value_matcher::value_matcher::string_value_match::String_value_match_type;
+  use bd_proto::protos::value_matcher::value_matcher::{Operator, StringValueMatch};
+
+  let saved_matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::MessageMatch(
+        base_log_matcher::MessageMatch {
+          string_value_match: MessageField::some(StringValueMatch {
+            operator: Operator::OPERATOR_EQUALS.into(),
+            string_value_match_type: Some(String_value_match_type::SaveFieldId(
+              "saved_user".to_string(),
+            )),
+            ..Default::default()
+          }),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_extractions(
+    &state("B"),
+    rule!(message_equals("uid=u123")),
+    &[make_save_message_extraction_with_regex(
+      "saved_user",
+      Some(r"uid=(u\d+)"),
+    )],
+  );
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(saved_matcher),
+    &[make_emit_counter_action(
+      "saved_hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-value-match", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_saved_value_match_workflow_fixture",
+    &[
+      ("uid=u123", 0, 0, &[]),
+      ("u999", 100, 100, &[]),
+      ("u123", 200, 200, &["metric:saved_hit:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_SAVED_VALUE_MATCH_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn command_details_encode_selectors_and_escape_strings() {
   let text = (0 ..= 127).map(char::from).collect::<String>()
     + "\u{e9}\u{2028}\u{2029}\u{1f680}\",\"injected\":true";
