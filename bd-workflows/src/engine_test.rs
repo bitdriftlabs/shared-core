@@ -391,6 +391,140 @@ pub(super) fn workflow_command_rule() -> Rule {
   }
 }
 
+#[tokio::test]
+async fn export_browser_command_chain_fixture() {
+  use bd_proto::protos::workflow::workflow as workflow_proto;
+  use protobuf::Message as _;
+  use serde_json::json;
+
+  let terminal = state("terminal");
+  let after_command = state("after_command").declare_transition_with_actions(
+    &terminal,
+    rule!(message_equals("follow_up")),
+    &[make_emit_counter_action(
+      "follow_up",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let command = state("command").declare_transition_with_actions(
+    &after_command,
+    workflow_command_rule(),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let start = state("start").declare_transition(&command, rule!(message_equals("begin")));
+  let proto = WorkflowBuilder::new(
+    "native-command-chain",
+    &[&start, &command, &after_command, &terminal],
+  )
+  .build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![config],
+    ))
+    .await;
+  let start_time = datetime!(2026-01-01 00:00 UTC);
+  macro_rules! runs {
+    () => {{
+      let runs: Vec<Vec<String>> = engine
+        .state
+        .workflows
+        .first()
+        .map(|workflow| {
+          workflow
+            .runs()
+            .iter()
+            .map(|run| {
+              run
+                .traversals
+                .iter()
+                .map(|traversal| {
+                  engine.configs[0].inner().states()[traversal.state_index]
+                    .id()
+                    .to_string()
+                })
+                .collect()
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+      runs
+    }};
+  }
+  let mut steps = Vec::new();
+
+  engine.process_log(timed_command_log("begin", start_time));
+  steps.push(json!({"kind":"log", "message":"begin", "offsetMs":0, "runs":runs!(), "actions":[]}));
+  let request = engine
+    .process_log(timed_command_log("execute", start_time + 1.milliseconds()))
+    .workflow_commands_to_start
+    .pop()
+    .unwrap();
+  steps.push(json!({"kind":"log", "message":"execute", "offsetMs":1, "runs":runs!(), "actions":["runCommand"]}));
+  engine.process_log(timed_command_log(
+    "follow_up",
+    start_time + 2.milliseconds(),
+  ));
+  steps
+    .push(json!({"kind":"log", "message":"follow_up", "offsetMs":2, "runs":runs!(), "actions":[]}));
+
+  let outcome = engine
+    .complete_workflow_command(
+      &request.completion_token(),
+      WorkflowCommandOutcome::Succeeded {
+        message: Some("accepted".to_string()),
+        fields: LogFields::default(),
+      },
+      start_time + 3.milliseconds(),
+    )
+    .unwrap();
+  engine.engine.process_event(
+    WorkflowEvent::CommandCompletion {
+      log: &outcome.log,
+      token: &outcome.token,
+    },
+    &TinySet::default(),
+    &bd_state::InMemoryStateReader::default(),
+    start_time + 3.milliseconds(),
+  );
+  setup
+    .collector
+    .assert_workflow_counter_eq(1, "completed", labels! {});
+  steps.push(json!({"kind":"completion", "message":"accepted", "offsetMs":3, "runs":runs!(), "actions":["metric:completed:1"]}));
+  engine.process_log(timed_command_log(
+    "follow_up",
+    start_time + 4.milliseconds(),
+  ));
+  setup
+    .collector
+    .assert_workflow_counter_eq(1, "follow_up", labels! {});
+  steps.push(json!({"kind":"log", "message":"follow_up", "offsetMs":4, "runs":runs!(), "actions":["metric:follow_up:1"]}));
+
+  if let Ok(path) = std::env::var("BROWSER_COMMAND_CHAIN_FIXTURE_OUT") {
+    let wire = workflow_proto::WorkflowsConfiguration {
+      workflows: vec![proto],
+      ..Default::default()
+    };
+    std::fs::write(
+      path,
+      serde_json::to_vec_pretty(&json!({
+        "source": "bd-workflows/src/engine_test.rs::export_browser_command_chain_fixture",
+        "workflowBytesBase64": base64::engine::general_purpose::STANDARD.encode(wire.write_to_bytes().unwrap()),
+        "startTimeMs": start_time.unix_timestamp() * 1000,
+        "steps": steps,
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  }
+}
+
 #[test]
 fn workflow_command_rule_requires_a_selector_variant() {
   let terminal = state("terminal");
