@@ -31,7 +31,7 @@ use crate::workflow::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use bd_log_matcher::builder::{field_equals, message_equals};
+use bd_log_matcher::builder::{field_double_equals, field_equals, message_equals};
 use bd_log_matcher::matcher::MatchContext;
 use bd_log_primitives::tiny_set::{TinyMap, TinySet};
 use bd_log_primitives::{
@@ -345,6 +345,34 @@ fn export_browser_sampled_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_SAMPLED_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_numeric_field_workflow_fixture() {
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(field_double_equals("user", 1.5)),
+    &[make_emit_counter_action("numeric", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-numeric-field", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_numeric_field_workflow_fixture",
+    &[
+      ("exact", 0, 0, &["metric:numeric:1"], Some("1.5")),
+      ("decimal", 100, 100, &["metric:numeric:1"], Some("1.50")),
+      ("leading-space", 200, 200, &[], Some(" 1.5")),
+      ("plus", 300, 300, &["metric:numeric:1"], Some("+1.5")),
+      ("exponent", 400, 400, &["metric:numeric:1"], Some("1.5e0")),
+      ("hex", 500, 500, &[], Some("0x1.8")),
+      ("nan", 600, 600, &[], Some("NaN")),
+      ("unset", 700, 700, &[], None),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_NUMERIC_FIELD_FIXTURE_OUT", &fixture);
 }
 
 #[test]
