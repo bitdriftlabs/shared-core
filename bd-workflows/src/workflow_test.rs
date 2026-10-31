@@ -32,10 +32,13 @@ use crate::workflow::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bd_log_matcher::builder::{
+  and,
   field_double_equals,
   field_equals,
   message_equals,
   message_regex_matches,
+  not,
+  or,
 };
 use bd_log_matcher::matcher::MatchContext;
 use bd_log_primitives::tiny_set::{TinyMap, TinySet};
@@ -309,6 +312,42 @@ fn export_browser_counted_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_COUNTED_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_boolean_log_matcher_workflow_fixture() {
+  // The three branches also exercise a missing field and a negated field match.
+  let matcher = and(vec![
+    or(vec![message_equals("go"), field_equals("user", "admin")]),
+    not(field_equals("user", "blocked")),
+  ]);
+  let a = state("A");
+  let b = state("B");
+  let a = a.declare_transition_with_actions(
+    &b,
+    rule!(matcher),
+    &[make_emit_counter_action(
+      "boolean-hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = b.declare_transition(&a, rule!(message_equals("reset")));
+  let proto = WorkflowBuilder::new("native-boolean-log", &[&a, &b]).build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_boolean_log_matcher_workflow_fixture",
+    &[
+      ("go", 0, 0, &["metric:boolean-hit:1"], None),
+      ("reset", 100, 100, &[], None),
+      ("noise", 200, 200, &["metric:boolean-hit:1"], Some("admin")),
+      ("reset", 300, 300, &[], None),
+      ("go", 400, 400, &[], Some("blocked")),
+      ("noise", 500, 500, &[], Some("alice")),
+      ("go", 600, 600, &["metric:boolean-hit:1"], Some("alice")),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_BOOLEAN_LOG_FIXTURE_OUT", &fixture);
 }
 
 #[test]
