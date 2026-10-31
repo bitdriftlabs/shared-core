@@ -114,7 +114,7 @@ fn test_global_init() {
 fn browser_workflow_fixture(
   proto: workflow_proto::Workflow,
   source: &str,
-  events: &[(&str, i64, &[&str])],
+  events: &[(&str, i64, i64, &[&str])],
 ) -> Value {
   let id = proto.id.clone();
   let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
@@ -126,9 +126,14 @@ fn browser_workflow_fixture(
   let base_time = datetime!(2023-01-01 00:00 UTC);
   let base_ms = base_time.unix_timestamp() * 1000;
   let mut output = Vec::new();
-  for &(message, offset_ms, expected_actions) in events {
-    let now = base_time + offset_ms.milliseconds();
-    let result = workflow.process_log(TestLog::new(message).with_occurred_at(now).with_now(now));
+  for &(message, now_offset_ms, occurred_offset_ms, expected_actions) in events {
+    let now = base_time + now_offset_ms.milliseconds();
+    let occurred_at = base_time + occurred_offset_ms.milliseconds();
+    let result = workflow.process_log(
+      TestLog::new(message)
+        .with_occurred_at(occurred_at)
+        .with_now(now),
+    );
     let actions: Vec<String> = result
       .triggered_actions
       .iter()
@@ -148,7 +153,8 @@ fn browser_workflow_fixture(
       .collect();
     output.push(json!({
       "message": message,
-      "nowMs": base_ms + offset_ms,
+      "nowMs": base_ms + now_offset_ms,
+      "occurredAtMs": base_ms + occurred_offset_ms,
       "actions": actions,
       "runs": runs,
     }));
@@ -187,9 +193,9 @@ fn export_browser_counted_workflow_fixture() {
     proto,
     "bd-workflows/src/workflow_test.rs::export_browser_counted_workflow_fixture",
     &[
-      ("foo", 0, &[]),
-      ("foo", 100, &["metric:hits:1"]),
-      ("bar", 200, &["metric:done:1"]),
+      ("foo", 0, 0, &[]),
+      ("foo", 100, 100, &["metric:hits:1"]),
+      ("bar", 200, 200, &["metric:done:1"]),
     ],
   );
   maybe_write_browser_fixture("BROWSER_COUNTED_FIXTURE_OUT", &fixture);
@@ -210,7 +216,10 @@ fn export_browser_timeout_workflow_fixture() {
   let fixture = browser_workflow_fixture(
     proto,
     "bd-workflows/src/workflow_test.rs::export_browser_timeout_workflow_fixture",
-    &[("foo", 0, &[]), ("noise", 1000, &["metric:expired:1"])],
+    &[
+      ("foo", 0, 0, &[]),
+      ("noise", 1000, 1000, &["metric:expired:1"]),
+    ],
   );
   maybe_write_browser_fixture("BROWSER_TIMEOUT_FIXTURE_OUT", &fixture);
 }
@@ -233,12 +242,36 @@ fn export_browser_parallel_workflow_fixture() {
     proto,
     "bd-workflows/src/workflow_test.rs::export_browser_parallel_workflow_fixture",
     &[
-      ("start", 0, &[]),
-      ("start", 100, &[]),
-      ("hit", 200, &["metric:hits:1", "metric:hits:1"]),
+      ("start", 0, 0, &[]),
+      ("start", 100, 100, &[]),
+      ("hit", 200, 200, &["metric:hits:1", "metric:hits:1"]),
     ],
   );
   maybe_write_browser_fixture("BROWSER_PARALLEL_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_separate_clock_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.with_timeout(
+    &c,
+    1.seconds(),
+    &[make_emit_counter_action("expired", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-separate-clock", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_separate_clock_workflow_fixture",
+    &[
+      ("start", 10_000, 100, &[]),
+      ("noise", 10_999, 50_000, &[]),
+      ("noise", 11_000, 200, &["metric:expired:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_SEPARATE_CLOCK_FIXTURE_OUT", &fixture);
 }
 
 #[test]
