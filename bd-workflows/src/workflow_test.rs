@@ -3260,6 +3260,32 @@ fn metric_multi_tag_with_invalid_regex_is_rejected() {
 }
 
 #[test]
+fn zero_state_timeout_fires_on_next_log() {
+  let mut a = state("A");
+  let b = state("B");
+  let c = state("C");
+  a = a.declare_transition(&b, rule!(message_equals("enter")));
+  let b = b.with_timeout(
+    &c,
+    0.milliseconds(),
+    &[make_emit_counter_action(
+      "immediate",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let config = WorkflowBuilder::new("zero-timeout", &[&a, &b, &c]).make_config();
+  let mut workflow = AnnotatedWorkflow::new(config);
+
+  workflow.process_log(TestLog::new("enter"));
+  assert_active_runs!(workflow; "B");
+  let result = workflow.process_log(TestLog::new("next"));
+  assert_eq!(result.stats.processed_timeout, true);
+  assert_eq!(result.triggered_actions.len(), 1);
+  assert_active_runs!(workflow; "A");
+}
+
+#[test]
 fn timeout_not_start() {
   let mut a = state("A");
   let mut b = state("B");
