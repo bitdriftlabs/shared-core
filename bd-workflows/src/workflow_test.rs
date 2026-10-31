@@ -401,6 +401,36 @@ fn export_browser_timeout_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_zero_timeout_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("enter")));
+  let b = b.with_timeout(
+    &c,
+    0.milliseconds(),
+    &[make_emit_counter_action(
+      "immediate",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-zero-timeout", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_zero_timeout_workflow_fixture",
+    &[
+      ("enter", 0, 0, &[]),
+      ("next", 1, 1, &["metric:immediate:1"]),
+      ("next", 2, 2, &[]),
+      ("enter", 3, 3, &[]),
+      ("next", 4, 4, &["metric:immediate:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_ZERO_TIMEOUT_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn export_browser_duration_limit_workflow_fixture() {
   let c = state("C");
   let b = state("B").declare_transition_with_actions(
