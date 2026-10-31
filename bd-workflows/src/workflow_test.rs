@@ -170,13 +170,14 @@ fn browser_workflow_fixture_with_user(
       (message, now_ms, occurred_ms, actions, user, 0)
     })
     .collect::<Vec<_>>();
-  browser_workflow_fixture_with_roll(proto, source, &events)
+  browser_workflow_fixture_with_roll(proto, source, &events, true)
 }
 
 fn browser_workflow_fixture_with_roll(
   proto: workflow_proto::Workflow,
   source: &str,
   events: &[BrowserFixtureRollInput<'_>],
+  assert_expected_actions: bool,
 ) -> Value {
   let id = proto.id.clone();
   let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
@@ -203,10 +204,12 @@ fn browser_workflow_fixture_with_roll(
     }
     let result = workflow.process_log_with_roll(log, sampled_roll);
     let actions = browser_fixture_metric_actions(&result);
-    assert_eq!(
-      actions, expected_actions,
-      "fixture event {index}: {message}"
-    );
+    if assert_expected_actions {
+      assert_eq!(
+        actions, expected_actions,
+        "fixture event {index}: {message}"
+      );
+    }
     let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
       .map(|index| workflow.traversals_state_list(index))
       .collect();
@@ -497,6 +500,7 @@ fn export_browser_sampled_workflow_fixture() {
       ("fourth", 300, 300, &[], None, 999_999),
       ("fifth", 400, 400, &["metric:sampled:1"], None, 499_999),
     ],
+    true,
   );
   maybe_write_browser_fixture("BROWSER_SAMPLED_FIXTURE_OUT", &fixture);
 }
@@ -1369,6 +1373,78 @@ fn export_browser_branch_loop_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_BRANCH_LOOP_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_long_branch_loop_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &a,
+    rule!(message_equals("repeat")),
+    &[make_emit_counter_action(
+      "repeated",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-long-branch-loop", &[&a, &b, &c]).build();
+  let messages = ["start", "repeat", "finish", "noise"];
+  let mut seed = 0x1bad_f00d_u64;
+  let events: Vec<BrowserFixtureRollInput<'_>> = (0 .. 128)
+    .map(|index| {
+      // Fixed LCG sequence gives the browser test varied transitions without flaky random input.
+      seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+      let message = messages[usize::try_from((seed >> 32) & 3).unwrap()];
+      let now_ms = i64::from(index) * 17;
+      let occurred_ms = if index % 11 == 0 {
+        now_ms - 250
+      } else {
+        now_ms
+      };
+      (message, now_ms, occurred_ms, &[][..], None, 0)
+    })
+    .collect();
+  // The native engine supplies the per-event oracle; the checks below assert independent action
+  // invariants before the fixture is exported for browser checkpoint comparison.
+  let fixture = browser_workflow_fixture_with_roll(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_long_branch_loop_workflow_fixture",
+    &events,
+    false,
+  );
+  let output = fixture["events"].as_array().unwrap();
+  let mut seen = BTreeSet::new();
+  for event in output {
+    let message = event["message"].as_str().unwrap();
+    let actions = event["actions"].as_array().unwrap();
+    assert!(actions.len() <= 1);
+    for action in actions {
+      let expected = match message {
+        "repeat" => "metric:repeated:1",
+        "finish" => "metric:finished:1",
+        _ => panic!("unexpected action for {message}"),
+      };
+      assert_eq!(action.as_str(), Some(expected));
+      seen.insert(expected);
+    }
+  }
+  assert_eq!(
+    seen,
+    BTreeSet::from(["metric:repeated:1", "metric:finished:1"])
+  );
+  maybe_write_browser_fixture("BROWSER_LONG_BRANCH_LOOP_FIXTURE_OUT", &fixture);
 }
 
 #[test]
