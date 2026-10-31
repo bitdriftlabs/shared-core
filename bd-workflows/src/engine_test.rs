@@ -511,7 +511,10 @@ async fn export_browser_command_chain_fixture() {
   engine.process_log(timed_command_log("begin", start_time + 5.milliseconds()));
   steps.push(json!({"kind":"log", "message":"begin", "offsetMs":5, "runs":runs!(), "actions":[]}));
   let blocked = engine.process_log(timed_command_log("execute", start_time + 6.milliseconds()));
-  assert!(blocked.workflow_commands_to_start.is_empty());
+  assert_eq!(
+    blocked.workflow_commands_to_start,
+    [] as [WorkflowCommandRequest; 0]
+  );
   steps
     .push(json!({"kind":"log", "message":"execute", "offsetMs":6, "runs":runs!(), "actions":[]}));
   let next_request = engine
@@ -537,7 +540,10 @@ async fn export_browser_command_chain_fixture() {
     "execute",
     start_time + 60.seconds() + 4.milliseconds(),
   ));
-  assert!(blocked.workflow_commands_to_start.is_empty());
+  assert_eq!(
+    blocked.workflow_commands_to_start,
+    [] as [WorkflowCommandRequest; 0]
+  );
   steps.push(
     json!({"kind":"log", "message":"execute", "offsetMs":60004, "runs":runs!(), "actions":[]}),
   );

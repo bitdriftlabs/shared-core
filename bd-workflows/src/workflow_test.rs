@@ -35,6 +35,8 @@ use bd_log_matcher::builder::{
   and,
   field_double_equals,
   field_equals,
+  log_level_equals,
+  log_type_equals,
   message_equals,
   message_regex_matches,
   not,
@@ -58,6 +60,7 @@ use bd_log_primitives::{
   Log,
   LogBinaryData,
   LogFields,
+  LogLevel,
   LogMapData,
   LogMessage,
   SPAN_RESULT_CANCELED,
@@ -147,6 +150,17 @@ fn test_global_init() {
 type BrowserFixtureInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>);
 type BrowserFixtureRollInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>, u32);
 
+struct BrowserFixtureEvent<'a> {
+  message: &'a str,
+  now_offset_ms: i64,
+  occurred_offset_ms: i64,
+  expected_actions: &'a [&'a str],
+  user: Option<&'a str>,
+  sampled_roll: u32,
+  log_level: LogLevel,
+  log_type: LogType,
+}
+
 fn browser_lcg_events<'a>(
   messages: &[&'a str],
   prefix: &[&'a str],
@@ -203,6 +217,32 @@ fn browser_workflow_fixture_with_roll(
   events: &[BrowserFixtureRollInput<'_>],
   assert_expected_actions: bool,
 ) -> Value {
+  let events = events
+    .iter()
+    .map(
+      |&(message, now_offset_ms, occurred_offset_ms, expected_actions, user, sampled_roll)| {
+        BrowserFixtureEvent {
+          message,
+          now_offset_ms,
+          occurred_offset_ms,
+          expected_actions,
+          user,
+          sampled_roll,
+          log_level: log_level::DEBUG,
+          log_type: LogType::NORMAL,
+        }
+      },
+    )
+    .collect::<Vec<_>>();
+  browser_workflow_fixture_from_events(proto, source, &events, assert_expected_actions)
+}
+
+fn browser_workflow_fixture_from_events(
+  proto: workflow_proto::Workflow,
+  source: &str,
+  events: &[BrowserFixtureEvent<'_>],
+  assert_expected_actions: bool,
+) -> Value {
   let id = proto.id.clone();
   let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
   let mut workflow = AnnotatedWorkflow::new(config);
@@ -213,16 +253,24 @@ fn browser_workflow_fixture_with_roll(
   let base_time = datetime!(2023-01-01 00:00 UTC);
   let base_ms = base_time.unix_timestamp() * 1000;
   let mut output = Vec::new();
-  for (
-    index,
-    &(message, now_offset_ms, occurred_offset_ms, expected_actions, user, sampled_roll),
-  ) in events.iter().enumerate()
-  {
+  for (index, event) in events.iter().enumerate() {
+    let BrowserFixtureEvent {
+      message,
+      now_offset_ms,
+      occurred_offset_ms,
+      expected_actions,
+      user,
+      sampled_roll,
+      log_level,
+      log_type,
+    } = *event;
     let now = base_time + now_offset_ms.milliseconds();
     let occurred_at = base_time + occurred_offset_ms.milliseconds();
     let mut log = TestLog::new(message)
       .with_occurred_at(occurred_at)
-      .with_now(now);
+      .with_now(now)
+      .with_log_level(log_level)
+      .with_log_type(log_type);
     if let Some(user) = user {
       log = log.with_tags(labels! { "user" => user });
     }
@@ -261,6 +309,16 @@ fn browser_workflow_fixture_with_roll(
       "nowMs": base_ms + now_offset_ms,
       "occurredAtMs": base_ms + occurred_offset_ms,
       "sampledRoll": sampled_roll,
+      "level": match log_level {
+        log_level::TRACE => "trace",
+        log_level::DEBUG => "debug",
+        log_level::INFO => "info",
+        log_level::WARNING => "warning",
+        log_level::ERROR => "error",
+        log_level::CRITICAL => "critical",
+        _ => panic!("unsupported fixture log level"),
+      },
+      "logType": log_type.value(),
       "actions": actions,
       "runs": runs,
       "savedFields": saved_fields,
@@ -375,6 +433,77 @@ fn export_browser_boolean_log_matcher_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_BOOLEAN_LOG_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_special_log_tag_workflow_fixture() {
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(or(vec![
+      log_level_equals(2),
+      log_type_equals(LogType::RESOURCE)
+    ])),
+    &[make_emit_counter_action(
+      "special-tag",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-special-log-tags", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let events = [
+    ("debug-normal", log_level::DEBUG, LogType::NORMAL, &[][..]),
+    (
+      "info-normal",
+      log_level::INFO,
+      LogType::NORMAL,
+      &["metric:special-tag:1"][..],
+    ),
+    (
+      "debug-resource",
+      log_level::DEBUG,
+      LogType::RESOURCE,
+      &["metric:special-tag:1"][..],
+    ),
+    (
+      "warning-normal",
+      log_level::WARNING,
+      LogType::NORMAL,
+      &[][..],
+    ),
+    (
+      "info-resource",
+      log_level::INFO,
+      LogType::RESOURCE,
+      &["metric:special-tag:1"][..],
+    ),
+    ("debug-span", log_level::DEBUG, LogType::SPAN, &[][..]),
+  ];
+  let events = events
+    .iter()
+    .enumerate()
+    .map(
+      |(index, &(message, log_level, log_type, expected_actions))| BrowserFixtureEvent {
+        message,
+        now_offset_ms: i64::try_from(index).unwrap() * 100,
+        occurred_offset_ms: i64::try_from(index).unwrap() * 100,
+        expected_actions,
+        user: None,
+        sampled_roll: 0,
+        log_level,
+        log_type,
+      },
+    )
+    .collect::<Vec<_>>();
+  let fixture = browser_workflow_fixture_from_events(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_special_log_tag_workflow_fixture",
+    &events,
+    true,
+  );
+  maybe_write_browser_fixture("BROWSER_SPECIAL_TAG_FIXTURE_OUT", &fixture);
 }
 
 #[test]
@@ -1222,7 +1351,7 @@ fn export_browser_generated_log_workflow_fixture() {
         .with_now(now),
     );
     let actions = browser_fixture_metric_actions(&result);
-    assert!(actions.is_empty());
+    assert_eq!(actions, [] as [String; 0]);
     let generated_logs = browser_fixture_generated_logs(&result);
     assert_eq!(generated_logs.len(), expected);
     if index == 1 {
@@ -1317,7 +1446,7 @@ fn export_browser_generated_log_chain_workflow_fixture() {
       .with_occurred_at(base_time)
       .with_now(base_time),
   );
-  assert!(browser_fixture_metric_actions(&result).is_empty());
+  assert_eq!(browser_fixture_metric_actions(&result), [] as [String; 0]);
   let generated_logs = browser_fixture_generated_logs(&result);
   assert_eq!(generated_logs.len(), 1);
   let mut injected = result.logs_to_inject.into_values().next().unwrap();
@@ -1334,7 +1463,7 @@ fn export_browser_generated_log_chain_workflow_fixture() {
   // generated log back into the workflow rather than fabricating an ordinary public field.
   let result = workflow.process_injected_log(&injected, base_time + 1.milliseconds());
   let derived_actions = browser_fixture_metric_actions(&result);
-  assert!(derived_actions.is_empty());
+  assert_eq!(derived_actions, [] as [String; 0]);
   let second_generated_logs = browser_fixture_generated_logs(&result);
   assert_eq!(second_generated_logs.len(), 1);
   let mut second_injected = result.logs_to_inject.into_values().next().unwrap();
@@ -1364,7 +1493,7 @@ fn export_browser_generated_log_chain_workflow_fixture() {
       .with_now(base_time + 3.milliseconds()),
   );
   let ordinary_actions = browser_fixture_metric_actions(&result);
-  assert!(ordinary_actions.is_empty());
+  assert_eq!(ordinary_actions, [] as [String; 0]);
   let fourth_runs = workflow
     .runs()
     .iter()
@@ -2493,8 +2622,8 @@ impl AnnotatedWorkflow {
     self.workflow.process_event(
       &self.config,
       WorkflowEvent::Log(&bd_log_primitives::Log {
-        log_type: LogType::NORMAL,
-        log_level: log_level::DEBUG,
+        log_type: log.log_type,
+        log_level: log.log_level,
         message: LogMessage::String(log.message),
         session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
         occurred_at: log.occurred_at,
@@ -2527,8 +2656,8 @@ impl AnnotatedWorkflow {
     self.workflow.process_event(
       &self.config,
       WorkflowEvent::SessionStart(&bd_log_primitives::Log {
-        log_type: LogType::NORMAL,
-        log_level: log_level::DEBUG,
+        log_type: log.log_type,
+        log_level: log.log_level,
         message: LogMessage::String(log.message),
         session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
         occurred_at: log.occurred_at,
