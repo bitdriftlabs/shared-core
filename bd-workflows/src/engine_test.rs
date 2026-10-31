@@ -18,6 +18,7 @@ use crate::engine::{ProcessLocalPendingFlushState, WorkflowsEngineConfig, Workfl
 use crate::test::{MakeConfig, TestLog};
 use crate::workflow::{
   CommandArtifactMetadata,
+  CommandCancellationReason,
   Workflow,
   WorkflowCommandCompletionError,
   WorkflowCommandOutcome,
@@ -505,6 +506,40 @@ async fn export_browser_command_chain_fixture() {
     .collector
     .assert_workflow_counter_eq(1, "follow_up", labels! {});
   steps.push(json!({"kind":"log", "message":"follow_up", "offsetMs":4, "runs":runs!(), "actions":["metric:follow_up:1"]}));
+
+  engine.process_log(timed_command_log("begin", start_time + 5.milliseconds()));
+  steps.push(json!({"kind":"log", "message":"begin", "offsetMs":5, "runs":runs!(), "actions":[]}));
+  let blocked = engine.process_log(timed_command_log("execute", start_time + 6.milliseconds()));
+  assert!(blocked.workflow_commands_to_start.is_empty());
+  steps
+    .push(json!({"kind":"log", "message":"execute", "offsetMs":6, "runs":runs!(), "actions":[]}));
+  let next_request = engine
+    .process_log(timed_command_log(
+      "execute",
+      start_time + 60.seconds() + 2.milliseconds(),
+    ))
+    .workflow_commands_to_start
+    .pop()
+    .unwrap();
+  steps.push(json!({"kind":"log", "message":"execute", "offsetMs":60002, "runs":runs!(), "actions":["runCommand"]}));
+  engine
+    .complete_workflow_command(
+      &next_request.completion_token(),
+      WorkflowCommandOutcome::Cancelled {
+        reason: CommandCancellationReason::SessionChanged,
+      },
+      start_time + 60.seconds() + 3.milliseconds(),
+    )
+    .unwrap();
+  steps.push(json!({"kind":"cancelled", "message":"Command canceled", "offsetMs":60003, "runs":runs!(), "actions":[]}));
+  let blocked = engine.process_log(timed_command_log(
+    "execute",
+    start_time + 60.seconds() + 4.milliseconds(),
+  ));
+  assert!(blocked.workflow_commands_to_start.is_empty());
+  steps.push(
+    json!({"kind":"log", "message":"execute", "offsetMs":60004, "runs":runs!(), "actions":[]}),
+  );
 
   if let Ok(path) = std::env::var("BROWSER_COMMAND_CHAIN_FIXTURE_OUT") {
     let wire = workflow_proto::WorkflowsConfiguration {
