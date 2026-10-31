@@ -73,12 +73,14 @@ use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
 use bd_proto::protos::state::scope::StateScope;
+use bd_proto::protos::value_matcher::value_matcher::double_value_match::Double_value_match_type;
 use bd_proto::protos::value_matcher::value_matcher::int_value_match::Int_value_match_type;
 use bd_proto::protos::value_matcher::value_matcher::json_path_value_match::{
   KeyOrIndex,
   key_or_index,
 };
 use bd_proto::protos::value_matcher::value_matcher::{
+  DoubleValueMatch,
   IntValueMatch,
   JsonPathValueMatch,
   Operator,
@@ -182,7 +184,10 @@ fn browser_workflow_fixture_with_roll(
   let base_time = datetime!(2023-01-01 00:00 UTC);
   let base_ms = base_time.unix_timestamp() * 1000;
   let mut output = Vec::new();
-  for &(message, now_offset_ms, occurred_offset_ms, expected_actions, user, sampled_roll) in events
+  for (
+    index,
+    &(message, now_offset_ms, occurred_offset_ms, expected_actions, user, sampled_roll),
+  ) in events.iter().enumerate()
   {
     let now = base_time + now_offset_ms.milliseconds();
     let occurred_at = base_time + occurred_offset_ms.milliseconds();
@@ -194,7 +199,10 @@ fn browser_workflow_fixture_with_roll(
     }
     let result = workflow.process_log_with_roll(log, sampled_roll);
     let actions = browser_fixture_metric_actions(&result);
-    assert_eq!(actions, expected_actions);
+    assert_eq!(
+      actions, expected_actions,
+      "fixture event {index}: {message}"
+    );
     let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
       .map(|index| workflow.traversals_state_list(index))
       .collect();
@@ -1337,6 +1345,130 @@ fn export_browser_saved_value_match_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_SAVED_VALUE_MATCH_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_saved_int_match_workflow_fixture() {
+  let saved_matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::IntValueMatch(
+            IntValueMatch {
+              operator: Operator::OPERATOR_EQUALS.into(),
+              int_value_match_type: Some(Int_value_match_type::SaveFieldId("expected".to_string())),
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_extractions(
+    &state("B"),
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("expected", "user")],
+  );
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(saved_matcher),
+    &[make_emit_counter_action(
+      "saved-int-hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-int-match", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_saved_int_match_workflow_fixture",
+    &[
+      ("start", 0, 0, &[], Some("7")),
+      ("check", 100, 100, &["metric:saved-int-hit:1"], Some("7.9")),
+      ("start", 200, 200, &[], Some("7.9")),
+      ("check", 300, 300, &[], Some("7")),
+      ("start", 400, 400, &[], Some("13")),
+      ("check", 500, 500, &["metric:saved-int-hit:1"], Some("13.0")),
+      ("start", 600, 600, &[], Some("0")),
+      ("check", 700, 700, &["metric:saved-int-hit:1"], Some("NaN")),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_SAVED_INT_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_saved_double_match_workflow_fixture() {
+  let saved_matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::DoubleValueMatch(
+            DoubleValueMatch {
+              operator: Operator::OPERATOR_EQUALS.into(),
+              double_value_match_type: Some(Double_value_match_type::SaveFieldId(
+                "expected".to_string(),
+              )),
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_extractions(
+    &state("B"),
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("expected", "user")],
+  );
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(saved_matcher),
+    &[make_emit_counter_action(
+      "saved-double-hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-double-match", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_saved_double_match_workflow_fixture",
+    &[
+      ("start", 0, 0, &[], Some("13")),
+      (
+        "check",
+        100,
+        100,
+        &["metric:saved-double-hit:1"],
+        Some("13.0"),
+      ),
+      ("start", 200, 200, &[], Some("bad")),
+      ("check", 300, 300, &[], Some("13")),
+      ("start", 400, 400, &[], Some("NaN")),
+      (
+        "check",
+        500,
+        500,
+        &["metric:saved-double-hit:1"],
+        Some("NaN"),
+      ),
+      ("start", 600, 600, &[], Some("+Inf")),
+      ("check", 700, 700, &[], Some("Inf")),
+      ("start", 800, 800, &[], Some("1.5")),
+      ("check", 900, 900, &[], Some("1.5000000000000002")),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_SAVED_DOUBLE_FIXTURE_OUT", &fixture);
 }
 
 #[test]
