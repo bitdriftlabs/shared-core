@@ -130,6 +130,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::vec;
+use time::OffsetDateTime;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
 use transition_extension::sankey_diagram_value_extraction::Value_type;
@@ -257,6 +258,21 @@ fn browser_fixture_metric_actions(result: &WorkflowResult<'_>) -> Vec<String> {
       },
       TriggeredAction::StartTracing => "startTracing".to_string(),
       _ => panic!("unexpected fixture action"),
+    })
+    .collect()
+}
+
+fn browser_fixture_generated_logs(result: &WorkflowResult<'_>) -> Vec<Value> {
+  result
+    .logs_to_inject
+    .iter()
+    .map(|(id, log)| {
+      json!({
+        "id": id,
+        "message": log.message.as_str(),
+        "logType": log.log_type.value(),
+        "fields": log.fields.iter().map(|(key, value)| (key.as_ref(), value.as_str())).collect::<BTreeMap<_, _>>(),
+      })
     })
     .collect()
 }
@@ -1065,18 +1081,7 @@ fn export_browser_generated_log_workflow_fixture() {
     );
     let actions = browser_fixture_metric_actions(&result);
     assert!(actions.is_empty());
-    let generated_logs: Vec<Value> = result
-      .logs_to_inject
-      .iter()
-      .map(|(id, log)| {
-        json!({
-          "id": id,
-          "message": log.message.as_str(),
-          "logType": log.log_type.value(),
-          "fields": log.fields.iter().map(|(key, value)| (key.as_ref(), value.as_str())).collect::<BTreeMap<_, _>>(),
-        })
-      })
-      .collect();
+    let generated_logs = browser_fixture_generated_logs(&result);
     assert_eq!(generated_logs.len(), expected);
     if index == 1 {
       assert_eq!(generated_logs[0]["fields"]["duration"], "3");
@@ -1123,6 +1128,120 @@ fn export_browser_generated_log_workflow_fixture() {
       "source": "bd-workflows/src/workflow_test.rs::export_browser_generated_log_workflow_fixture",
       "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
       "events": output,
+    }),
+  );
+}
+
+#[test]
+fn export_browser_generated_log_chain_workflow_fixture() {
+  let d = state("D");
+  let c = state("C").declare_transition_with_actions(
+    &d,
+    rule!(field_equals("_generate_log_id", "second-id")),
+    &[make_emit_counter_action("chained", metric_value(1), vec![])],
+  );
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(field_equals("_generate_log_id", "derived-id")),
+    &[make_generate_log_action_proto(
+      "derived-again",
+      &[],
+      "second-id",
+      LogType::NORMAL,
+    )],
+  );
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    rule!(message_equals("trigger")),
+    &[make_generate_log_action_proto(
+      "derived",
+      &[],
+      "derived-id",
+      LogType::NORMAL,
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-generated-chain", &[&a, &b, &c, &d]).build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let mut workflow = AnnotatedWorkflow::new(config);
+  let wire = workflow_proto::WorkflowsConfiguration {
+    workflows: vec![proto],
+    ..Default::default()
+  };
+  let base_time = datetime!(2023-01-01 00:00 UTC);
+  let base_ms = base_time.unix_timestamp() * 1000;
+
+  let result = workflow.process_log(
+    TestLog::new("trigger")
+      .with_occurred_at(base_time)
+      .with_now(base_time),
+  );
+  assert!(browser_fixture_metric_actions(&result).is_empty());
+  let generated_logs = browser_fixture_generated_logs(&result);
+  assert_eq!(generated_logs.len(), 1);
+  let mut injected = result.logs_to_inject.into_values().next().unwrap();
+  injected.occurred_at = base_time + 1.milliseconds();
+  injected.session_id = "foo".into();
+  let first_runs = workflow
+    .runs()
+    .iter()
+    .enumerate()
+    .map(|(index, _)| workflow.traversals_state_list(index))
+    .collect::<Vec<_>>();
+
+  // The logger reinjects generated output with matching-only identity. Feed the exact native
+  // generated log back into the workflow rather than fabricating an ordinary public field.
+  let result = workflow.process_injected_log(&injected, base_time + 1.milliseconds());
+  let derived_actions = browser_fixture_metric_actions(&result);
+  assert!(derived_actions.is_empty());
+  let second_generated_logs = browser_fixture_generated_logs(&result);
+  assert_eq!(second_generated_logs.len(), 1);
+  let mut second_injected = result.logs_to_inject.into_values().next().unwrap();
+  second_injected.occurred_at = base_time + 2.milliseconds();
+  second_injected.session_id = "foo".into();
+  let second_runs = workflow
+    .runs()
+    .iter()
+    .enumerate()
+    .map(|(index, _)| workflow.traversals_state_list(index))
+    .collect::<Vec<_>>();
+
+  let result = workflow.process_injected_log(&second_injected, base_time + 2.milliseconds());
+  let chained_actions = browser_fixture_metric_actions(&result);
+  assert_eq!(chained_actions, ["metric:chained:1"]);
+  assert!(result.logs_to_inject.is_empty());
+  let third_runs = workflow
+    .runs()
+    .iter()
+    .enumerate()
+    .map(|(index, _)| workflow.traversals_state_list(index))
+    .collect::<Vec<_>>();
+
+  let result = workflow.process_log(
+    TestLog::new("derived-again")
+      .with_occurred_at(base_time + 3.milliseconds())
+      .with_now(base_time + 3.milliseconds()),
+  );
+  let ordinary_actions = browser_fixture_metric_actions(&result);
+  assert!(ordinary_actions.is_empty());
+  let fourth_runs = workflow
+    .runs()
+    .iter()
+    .enumerate()
+    .map(|(index, _)| workflow.traversals_state_list(index))
+    .collect::<Vec<_>>();
+
+  maybe_write_browser_fixture(
+    "BROWSER_GENERATED_CHAIN_FIXTURE_OUT",
+    &json!({
+      "id": "native-generated-chain",
+      "source": "bd-workflows/src/workflow_test.rs::export_browser_generated_log_chain_workflow_fixture",
+      "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
+      "events": [
+        { "message": "trigger", "nowMs": base_ms, "actions": [], "generatedLogs": generated_logs, "runs": first_runs },
+        { "message": "derived", "generatedLogId": "derived-id", "nowMs": base_ms + 1, "actions": derived_actions, "generatedLogs": second_generated_logs, "runs": second_runs },
+        { "message": "derived-again", "generatedLogId": "second-id", "nowMs": base_ms + 2, "actions": chained_actions, "runs": third_runs },
+        { "message": "derived-again", "nowMs": base_ms + 3, "actions": ordinary_actions, "runs": fourth_runs },
+      ],
     }),
   );
 }
@@ -2189,6 +2308,18 @@ impl AnnotatedWorkflow {
       log.now,
       sampled_roll,
       bd_log_matcher::matcher::MatchContext::default(),
+      &mut self.command_last_started_at_ns,
+    )
+  }
+
+  fn process_injected_log(&mut self, log: &Log, now: OffsetDateTime) -> WorkflowResult<'_> {
+    self.workflow.process_event(
+      &self.config,
+      WorkflowEvent::Log(log),
+      &InMemoryStateReader::default(),
+      now,
+      0,
+      MatchContext::default(),
       &mut self.command_last_started_at_ns,
     )
   }
