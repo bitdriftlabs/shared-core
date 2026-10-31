@@ -302,6 +302,37 @@ fn export_browser_timeout_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_duration_limit_workflow_fixture() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let a = state("A").declare_transition(&b, rule!(message_equals("start")));
+  let proto = WorkflowBuilder::new("native-duration-limit", &[&a, &b, &c])
+    .with_duration_limit(1.seconds())
+    .build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_duration_limit_workflow_fixture",
+    &[
+      ("start", 0, 0, &[]),
+      ("finish", 1000, 1000, &["metric:completed:1"]),
+      ("start", 2000, 2000, &[]),
+      ("finish", 3001, 3001, &[]),
+      ("start", 4000, 4000, &[]),
+      ("finish", 4500, 4500, &["metric:completed:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_DURATION_LIMIT_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn export_browser_parallel_workflow_fixture() {
   let a = state("A");
   let b = state("B");
