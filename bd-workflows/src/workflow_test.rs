@@ -59,6 +59,12 @@ use bd_log_primitives::{
   SPAN_TYPE_START,
   log_level,
 };
+use bd_proto::protos::log_matcher::log_matcher::LogMatcher;
+use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
+  BaseLogMatcher,
+  Matcher,
+  base_log_matcher,
+};
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
 use bd_proto::protos::workflow::workflow as workflow_proto;
@@ -112,6 +118,7 @@ fn test_global_init() {
 
 // Keep the native event clock, protobuf bytes, actions, and run states in one exported case.
 type BrowserFixtureInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>);
+type BrowserFixtureRollInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>, u32);
 
 fn browser_workflow_fixture(
   proto: workflow_proto::Workflow,
@@ -130,6 +137,20 @@ fn browser_workflow_fixture_with_user(
   source: &str,
   events: &[BrowserFixtureInput<'_>],
 ) -> Value {
+  let events = events
+    .iter()
+    .map(|&(message, now_ms, occurred_ms, actions, user)| {
+      (message, now_ms, occurred_ms, actions, user, 0)
+    })
+    .collect::<Vec<_>>();
+  browser_workflow_fixture_with_roll(proto, source, &events)
+}
+
+fn browser_workflow_fixture_with_roll(
+  proto: workflow_proto::Workflow,
+  source: &str,
+  events: &[BrowserFixtureRollInput<'_>],
+) -> Value {
   let id = proto.id.clone();
   let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
   let mut workflow = AnnotatedWorkflow::new(config);
@@ -140,7 +161,8 @@ fn browser_workflow_fixture_with_user(
   let base_time = datetime!(2023-01-01 00:00 UTC);
   let base_ms = base_time.unix_timestamp() * 1000;
   let mut output = Vec::new();
-  for &(message, now_offset_ms, occurred_offset_ms, expected_actions, user) in events {
+  for &(message, now_offset_ms, occurred_offset_ms, expected_actions, user, sampled_roll) in events
+  {
     let now = base_time + now_offset_ms.milliseconds();
     let occurred_at = base_time + occurred_offset_ms.milliseconds();
     let mut log = TestLog::new(message)
@@ -149,7 +171,7 @@ fn browser_workflow_fixture_with_user(
     if let Some(user) = user {
       log = log.with_tags(labels! { "user" => user });
     }
-    let result = workflow.process_log(log);
+    let result = workflow.process_log_with_roll(log, sampled_roll);
     let actions: Vec<String> = result
       .triggered_actions
       .iter()
@@ -190,6 +212,7 @@ fn browser_workflow_fixture_with_user(
       "fields": user.map_or_else(|| json!({}), |value| json!({ "user": value })),
       "nowMs": base_ms + now_offset_ms,
       "occurredAtMs": base_ms + occurred_offset_ms,
+      "sampledRoll": sampled_roll,
       "actions": actions,
       "runs": runs,
       "savedFields": saved_fields,
@@ -284,6 +307,44 @@ fn export_browser_parallel_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_PARALLEL_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_sampled_workflow_fixture() {
+  // The injected roll is shared by the native workflow's matchers for one incoming log.
+  let sampled = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::SampledMatch(
+        base_log_matcher::SampledMatch {
+          sample_rate: 500_000,
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(sampled),
+    &[make_emit_counter_action("sampled", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-sampled", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let fixture = browser_workflow_fixture_with_roll(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_sampled_workflow_fixture",
+    &[
+      ("first", 0, 0, &[], None, 500_000),
+      ("second", 100, 100, &["metric:sampled:1"], None, 499_999),
+      ("third", 200, 200, &["metric:sampled:1"], None, 0),
+      ("fourth", 300, 300, &[], None, 999_999),
+      ("fifth", 400, 400, &["metric:sampled:1"], None, 499_999),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_SAMPLED_FIXTURE_OUT", &fixture);
 }
 
 #[test]
@@ -1180,6 +1241,10 @@ impl AnnotatedWorkflow {
   }
 
   fn process_log(&mut self, log: TestLog) -> WorkflowResult<'_> {
+    self.process_log_with_roll(log, 0)
+  }
+
+  fn process_log_with_roll(&mut self, log: TestLog, sampled_roll: u32) -> WorkflowResult<'_> {
     self.workflow.process_event(
       &self.config,
       WorkflowEvent::Log(&bd_log_primitives::Log {
@@ -1195,7 +1260,7 @@ impl AnnotatedWorkflow {
       }),
       &bd_state::InMemoryStateReader::default(),
       log.now,
-      0,
+      sampled_roll,
       bd_log_matcher::matcher::MatchContext::default(),
       &mut self.command_last_started_at_ns,
     )
