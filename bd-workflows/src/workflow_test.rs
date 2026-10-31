@@ -275,6 +275,45 @@ fn export_browser_separate_clock_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_branch_loop_workflow_fixture() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &a,
+    rule!(message_equals("repeat")),
+    &[make_emit_counter_action(
+      "repeated",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-branch-loop", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_branch_loop_workflow_fixture",
+    &[
+      ("start", 0, 0, &[]),
+      ("repeat", 100, 100, &["metric:repeated:1"]),
+      ("finish", 200, 200, &[]),
+      ("start", 300, 300, &[]),
+      ("finish", 400, 400, &["metric:finished:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_BRANCH_LOOP_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn command_details_encode_selectors_and_escape_strings() {
   let text = (0 ..= 127).map(char::from).collect::<String>()
     + "\u{e9}\u{2028}\u{2029}\u{1f680}\",\"injected\":true";
