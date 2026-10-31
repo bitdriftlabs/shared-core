@@ -73,11 +73,13 @@ use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
 use bd_proto::protos::state::scope::StateScope;
+use bd_proto::protos::value_matcher::value_matcher::int_value_match::Int_value_match_type;
 use bd_proto::protos::value_matcher::value_matcher::json_path_value_match::{
   KeyOrIndex,
   key_or_index,
 };
 use bd_proto::protos::value_matcher::value_matcher::{
+  IntValueMatch,
   JsonPathValueMatch,
   Operator,
   SemVerValueMatch,
@@ -462,6 +464,100 @@ fn export_browser_numeric_field_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_NUMERIC_FIELD_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_int_field_workflow_fixtures() {
+  // Native parses string fields as f64 before the saturating i32 cast. Keep zero and boundary
+  // behavior in separate configurations so each event's action identifies the comparison.
+  for (name, expected, cases) in [
+    (
+      "zero",
+      0,
+      vec![
+        ("zero", 0, 0, vec!["metric:int-zero:1"], Some("0")),
+        (
+          "positive-fraction",
+          100,
+          100,
+          vec!["metric:int-zero:1"],
+          Some("0.9"),
+        ),
+        (
+          "negative-fraction",
+          200,
+          200,
+          vec!["metric:int-zero:1"],
+          Some("-0.9"),
+        ),
+        ("nan", 300, 300, vec!["metric:int-zero:1"], Some("NaN")),
+        ("nonzero", 400, 400, vec![], Some("1.1")),
+        ("whitespace", 500, 500, vec![], Some(" 0")),
+        ("missing", 600, 600, vec![], None),
+      ],
+    ),
+    (
+      "max",
+      i32::MAX,
+      vec![
+        ("exact", 0, 0, vec!["metric:int-max:1"], Some("2147483647")),
+        (
+          "overflow",
+          100,
+          100,
+          vec!["metric:int-max:1"],
+          Some("2147483648"),
+        ),
+        ("huge", 200, 200, vec!["metric:int-max:1"], Some("1e100")),
+        ("infinite", 300, 300, vec!["metric:int-max:1"], Some("inf")),
+        ("below", 400, 400, vec![], Some("2147483646")),
+        ("invalid", 500, 500, vec![], Some("0x7fffffff")),
+      ],
+    ),
+  ] {
+    let matcher = LogMatcher {
+      matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+        match_type: Some(base_log_matcher::Match_type::TagMatch(
+          base_log_matcher::TagMatch {
+            tag_key: "user".to_string(),
+            value_match: Some(base_log_matcher::tag_match::Value_match::IntValueMatch(
+              IntValueMatch {
+                operator: Operator::OPERATOR_EQUALS.into(),
+                int_value_match_type: Some(Int_value_match_type::MatchValue(expected)),
+                ..Default::default()
+              },
+            )),
+            ..Default::default()
+          },
+        )),
+        ..Default::default()
+      })),
+      ..Default::default()
+    };
+    let metric = format!("int-{name}");
+    let a = state("A").declare_transition_with_actions(
+      &state("B"),
+      rule!(matcher),
+      &[make_emit_counter_action(&metric, metric_value(1), vec![])],
+    );
+    let b = state("B");
+    let proto = WorkflowBuilder::new(&format!("native-int-{name}"), &[&a, &b])
+      .with_parallel_execution(Some(4))
+      .build();
+    let borrowed_cases = cases
+      .iter()
+      .map(|(message, now, occurred, actions, user)| {
+        (*message, *now, *occurred, actions.as_slice(), *user)
+      })
+      .collect::<Vec<_>>();
+    let fixture = browser_workflow_fixture_with_user(
+      proto,
+      "bd-workflows/src/workflow_test.rs::export_browser_int_field_workflow_fixtures",
+      &borrowed_cases,
+    );
+    let key = format!("BROWSER_INT_{}_FIXTURE_OUT", name.to_ascii_uppercase());
+    maybe_write_browser_fixture(&key, &fixture);
+  }
 }
 
 #[test]
