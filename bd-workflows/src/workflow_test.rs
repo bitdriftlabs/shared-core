@@ -72,6 +72,7 @@ use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
 };
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
+use bd_proto::protos::state::scope::StateScope;
 use bd_proto::protos::value_matcher::value_matcher::json_path_value_match::{
   KeyOrIndex,
   key_or_index,
@@ -111,12 +112,13 @@ use bd_test_helpers::workflow::{
   make_save_message_extraction_with_regex,
   make_save_timestamp_extraction,
   make_start_tracing_action,
+  make_state_change_rule as make_fixture_state_change_rule,
   metric_value,
   state,
 };
 use bd_workflow_stats::workflow::{WorkflowDebugStateKey, WorkflowDebugTransitionType};
 use pretty_assertions::assert_eq;
-use protobuf::{Message, MessageField};
+use protobuf::{Enum as _, Message, MessageField};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
@@ -767,6 +769,123 @@ fn export_browser_new_session_workflow_fixture() {
     "events": output,
   });
   maybe_write_browser_fixture("BROWSER_NEW_SESSION_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_state_change_workflow_fixture() {
+  let b = state("B");
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    make_fixture_state_change_rule(StateScope::FEATURE_FLAG, "plan", Some("enabled")),
+    &[make_emit_counter_action("enabled", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-state-change", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let mut workflow = AnnotatedWorkflow::new(config);
+  let wire = workflow_proto::WorkflowsConfiguration {
+    workflows: vec![proto],
+    ..Default::default()
+  };
+  let base_time = datetime!(2023-01-01 00:00 UTC);
+  let base_ms = base_time.unix_timestamp() * 1000;
+  let mut output = Vec::new();
+  for (index, (value, expected_actions)) in [
+    (None, &[][..]),
+    (Some("disabled"), &[][..]),
+    (Some("enabled"), &["metric:enabled:1"][..]),
+    (Some("disabled"), &[][..]),
+    (Some("enabled"), &["metric:enabled:1"][..]),
+    (None, &[][..]),
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    let offset_ms = i64::try_from(index).unwrap() * 100;
+    let now = base_time + offset_ms.milliseconds();
+    let actions = if index == 0 {
+      browser_fixture_metric_actions(
+        &workflow.process_log(
+          TestLog::new("ready")
+            .with_occurred_at(now)
+            .with_now(now)
+            .with_session("conformance"),
+        ),
+      )
+    } else {
+      let previous = output
+        .last()
+        .and_then(|event: &Value| event["stateChange"]["value"].as_str());
+      let change = value.map_or_else(
+        || {
+          StateChange::removed(
+            Scope::FeatureFlagExposure,
+            "plan",
+            string_value(previous.expect("removal follows a prior value")),
+            now,
+          )
+        },
+        |next| {
+          previous.map_or_else(
+            || StateChange::inserted(Scope::FeatureFlagExposure, "plan", string_value(next), now),
+            |old| {
+              StateChange::updated(
+                Scope::FeatureFlagExposure,
+                "plan",
+                string_value(old),
+                string_value(next),
+                now,
+              )
+            },
+          )
+        },
+      );
+      browser_fixture_metric_actions(&workflow.process_state_change(&change))
+    };
+    assert_eq!(actions, expected_actions);
+    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
+      .map(|run| workflow.traversals_state_list(run))
+      .collect();
+    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
+      .runs()
+      .iter()
+      .map(|run| {
+        run
+          .traversals
+          .iter()
+          .map(|traversal| {
+            traversal
+              .extractions
+              .fields
+              .iter()
+              .map(|(k, v)| (k.clone(), v.clone()))
+              .collect()
+          })
+          .collect()
+      })
+      .collect();
+    output.push(json!({
+      "message": if index == 0 { "ready" } else { "state-change" },
+      "stateChange": if index == 0 { Value::Null } else { json!({
+        "scope": StateScope::FEATURE_FLAG.value(),
+        "key": "plan",
+        "value": value,
+      }) },
+      "nowMs": base_ms + offset_ms,
+      "occurredAtMs": base_ms + offset_ms,
+      "actions": actions,
+      "runs": runs,
+      "savedFields": saved_fields,
+    }));
+  }
+  let fixture = json!({
+    "id": "native-state-change",
+    "source": "bd-workflows/src/workflow_test.rs::export_browser_state_change_workflow_fixture",
+    "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
+    "events": output,
+  });
+  maybe_write_browser_fixture("BROWSER_STATE_CHANGE_FIXTURE_OUT", &fixture);
 }
 
 #[test]
@@ -1704,6 +1823,23 @@ impl AnnotatedWorkflow {
       }),
       &bd_state::InMemoryStateReader::default(),
       log.now,
+      0,
+      bd_log_matcher::matcher::MatchContext::default(),
+      &mut self.command_last_started_at_ns,
+    )
+  }
+
+  fn process_state_change(&mut self, change: &StateChange) -> WorkflowResult<'_> {
+    let fields = LogFields::new();
+    self.workflow.process_event(
+      &self.config,
+      WorkflowEvent::StateChange(
+        change,
+        bd_log_primitives::FieldsRef::new(&fields, &fields),
+        "conformance",
+      ),
+      &bd_state::InMemoryStateReader::default(),
+      change.timestamp,
       0,
       bd_log_matcher::matcher::MatchContext::default(),
       &mut self.command_last_started_at_ns,
