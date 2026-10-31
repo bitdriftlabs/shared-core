@@ -333,6 +333,39 @@ fn export_browser_duration_limit_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_matched_log_limit_workflow_fixture() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_emit_counter_action("started", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-matched-log-limit", &[&a, &b, &c])
+    .with_log_limit(1)
+    .build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_matched_log_limit_workflow_fixture",
+    &[
+      ("start", 0, 0, &["metric:started:1"]),
+      ("finish", 100, 100, &[]),
+      ("start", 200, 200, &["metric:started:1"]),
+      ("finish", 300, 300, &[]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_MATCHED_LOG_LIMIT_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn export_browser_parallel_workflow_fixture() {
   let a = state("A");
   let b = state("B");
