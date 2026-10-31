@@ -562,6 +562,47 @@ fn export_browser_regex_workflow_fixture() {
 }
 
 #[test]
+fn export_browser_default_string_value_workflow_fixture() {
+  use bd_proto::protos::value_matcher::value_matcher::StringValueMatch;
+
+  // The oneof was added after the original value field. Native treats its absence as "".
+  let matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::MessageMatch(
+        base_log_matcher::MessageMatch {
+          string_value_match: MessageField::some(StringValueMatch {
+            operator: Operator::OPERATOR_EQUALS.into(),
+            ..Default::default()
+          }),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(matcher),
+    &[make_emit_counter_action("empty", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-default-string-value", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_default_string_value_workflow_fixture",
+    &[
+      ("nonempty", 0, 0, &[]),
+      ("", 100, 100, &["metric:empty:1"]),
+      ("", 200, 200, &["metric:empty:1"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_DEFAULT_STRING_VALUE_FIXTURE_OUT", &fixture);
+}
+
+#[test]
 fn export_browser_separate_clock_workflow_fixture() {
   let a = state("A");
   let b = state("B");
