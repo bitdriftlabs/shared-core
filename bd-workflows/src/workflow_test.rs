@@ -67,7 +67,15 @@ use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
 };
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
-use bd_proto::protos::value_matcher::value_matcher::{Operator, SemVerValueMatch};
+use bd_proto::protos::value_matcher::value_matcher::json_path_value_match::{
+  KeyOrIndex,
+  key_or_index,
+};
+use bd_proto::protos::value_matcher::value_matcher::{
+  JsonPathValueMatch,
+  Operator,
+  SemVerValueMatch,
+};
 use bd_proto::protos::workflow::workflow as workflow_proto;
 use bd_proto::protos::workflow::workflow::workflow::action::Action_type;
 use bd_proto::protos::workflow::workflow::workflow::{Rule, transition_extension};
@@ -433,6 +441,93 @@ fn export_browser_version_field_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_VERSION_FIELD_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_json_path_workflow_fixture() {
+  let matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::JsonValueMatch(
+            JsonPathValueMatch {
+              operator: Operator::OPERATOR_EQUALS.into(),
+              match_value: "value".to_string(),
+              key_or_index: vec![
+                KeyOrIndex {
+                  key_or_index: Some(key_or_index::Key_or_index::Key("items".to_string())),
+                  ..Default::default()
+                },
+                KeyOrIndex {
+                  key_or_index: Some(key_or_index::Key_or_index::Index(0)),
+                  ..Default::default()
+                },
+                KeyOrIndex {
+                  key_or_index: Some(key_or_index::Key_or_index::Key("inner".to_string())),
+                  ..Default::default()
+                },
+              ],
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(matcher),
+    &[make_emit_counter_action(
+      "json_path",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-json-path", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_json_path_workflow_fixture",
+    &[
+      (
+        "match",
+        0,
+        0,
+        &["metric:json_path:1"],
+        Some(r#"{"items":[{"inner":"value"}]}"#),
+      ),
+      (
+        "other",
+        100,
+        100,
+        &[],
+        Some(r#"{"items":[{"inner":"other"}]}"#),
+      ),
+      ("empty", 200, 200, &[], Some(r#"{"items":[]}"#)),
+      (
+        "duplicate",
+        300,
+        300,
+        &["metric:json_path:1"],
+        Some(r#"{"items":[{"inner":"value"}],"items":[{"inner":"other"}]}"#),
+      ),
+      (
+        "extra",
+        400,
+        400,
+        &["metric:json_path:1"],
+        Some(r#"{"items":[{"inner":"value"}],"extra":null}"#),
+      ),
+      ("unset", 500, 500, &[], None),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_JSON_PATH_FIXTURE_OUT", &fixture);
 }
 
 #[test]
