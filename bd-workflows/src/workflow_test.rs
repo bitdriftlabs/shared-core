@@ -99,10 +99,13 @@ use bd_state::{InMemoryStateReader, Scope, StateChange, string_value};
 use bd_stats_common::{MetricType, labels};
 use bd_test_helpers::workflow::macros::rule;
 use bd_test_helpers::workflow::{
+  TestFieldRef,
+  TestFieldType,
   WorkflowBuilder,
   make_emit_counter_action,
   make_emit_sankey_action,
   make_flush_buffers_action,
+  make_generate_log_action_proto,
   make_on_new_session_rule,
   make_sankey_extraction,
   make_sankey_value_field_extracted,
@@ -886,6 +889,136 @@ fn export_browser_state_change_workflow_fixture() {
     "events": output,
   });
   maybe_write_browser_fixture("BROWSER_STATE_CHANGE_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_generated_log_workflow_fixture() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_all(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_generate_log_action_proto(
+      "derived",
+      &[
+        (
+          "saved",
+          TestFieldType::Single(TestFieldRef::SavedFieldId("amount")),
+        ),
+        (
+          "duration",
+          TestFieldType::Subtract(
+            TestFieldRef::SavedTimestampId("end"),
+            TestFieldRef::SavedTimestampId("start"),
+          ),
+        ),
+        (
+          "current",
+          TestFieldType::Single(TestFieldRef::FieldFromCurrentLog("amount")),
+        ),
+        (
+          "missing",
+          TestFieldType::Single(TestFieldRef::FieldFromCurrentLog("missing")),
+        ),
+      ],
+      "derived-id",
+      LogType::NORMAL,
+    )],
+    &[make_save_timestamp_extraction("end")],
+  );
+  let a = state("A").declare_transition_with_all(
+    &b,
+    rule!(message_equals("start")),
+    &[],
+    &[
+      make_save_field_extraction("amount", "amount"),
+      make_save_timestamp_extraction("start"),
+    ],
+  );
+  let proto = WorkflowBuilder::new("native-generated-log", &[&a, &b, &c]).build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let mut workflow = AnnotatedWorkflow::new(config);
+  let wire = workflow_proto::WorkflowsConfiguration {
+    workflows: vec![proto],
+    ..Default::default()
+  };
+  let base_time = datetime!(2023-01-01 00:00 UTC);
+  let base_ms = base_time.unix_timestamp() * 1000;
+  let mut output = Vec::new();
+  for (index, (message, amount, expected)) in
+    [("start", "10", 0), ("finish", "7", 1), ("finish", "7", 0)]
+      .into_iter()
+      .enumerate()
+  {
+    let offset_ms = i64::try_from(index).unwrap() * 3;
+    let now = base_time + offset_ms.milliseconds();
+    let result = workflow.process_log(
+      TestLog::new(message)
+        .with_tags(labels! { "amount" => amount })
+        .with_occurred_at(now)
+        .with_now(now),
+    );
+    let actions = browser_fixture_metric_actions(&result);
+    assert!(actions.is_empty());
+    let generated_logs: Vec<Value> = result
+      .logs_to_inject
+      .iter()
+      .map(|(id, log)| {
+        json!({
+          "id": id,
+          "message": log.message.as_str(),
+          "logType": log.log_type.value(),
+          "fields": log.fields.iter().map(|(key, value)| (key.as_ref(), value.as_str())).collect::<BTreeMap<_, _>>(),
+        })
+      })
+      .collect();
+    assert_eq!(generated_logs.len(), expected);
+    if index == 1 {
+      assert_eq!(generated_logs[0]["fields"]["duration"], "3");
+      assert_eq!(generated_logs[0]["fields"]["saved"], "10");
+      assert_eq!(generated_logs[0]["fields"]["current"], "7");
+      assert!(generated_logs[0]["fields"]["missing"].is_null());
+    }
+    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
+      .map(|run| workflow.traversals_state_list(run))
+      .collect();
+    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
+      .runs()
+      .iter()
+      .map(|run| {
+        run
+          .traversals
+          .iter()
+          .map(|traversal| {
+            traversal
+              .extractions
+              .fields
+              .iter()
+              .map(|(k, v)| (k.clone(), v.clone()))
+              .collect()
+          })
+          .collect()
+      })
+      .collect();
+    output.push(json!({
+      "message": message,
+      "fields": {"amount": amount},
+      "nowMs": base_ms + offset_ms,
+      "occurredAtMs": base_ms + offset_ms,
+      "actions": actions,
+      "generatedLogs": generated_logs,
+      "runs": runs,
+      "savedFields": saved_fields,
+    }));
+  }
+  maybe_write_browser_fixture(
+    "BROWSER_GENERATED_LOG_FIXTURE_OUT",
+    &json!({
+      "id": "native-generated-log",
+      "source": "bd-workflows/src/workflow_test.rs::export_browser_generated_log_workflow_fixture",
+      "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
+      "events": output,
+    }),
+  );
 }
 
 #[test]
