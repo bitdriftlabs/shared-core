@@ -67,6 +67,7 @@ use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
 };
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
+use bd_proto::protos::value_matcher::value_matcher::{Operator, SemVerValueMatch};
 use bd_proto::protos::workflow::workflow as workflow_proto;
 use bd_proto::protos::workflow::workflow::workflow::action::Action_type;
 use bd_proto::protos::workflow::workflow::workflow::{Rule, transition_extension};
@@ -373,6 +374,65 @@ fn export_browser_numeric_field_workflow_fixture() {
     ],
   );
   maybe_write_browser_fixture("BROWSER_NUMERIC_FIELD_FIXTURE_OUT", &fixture);
+}
+
+#[test]
+fn export_browser_version_field_workflow_fixture() {
+  // Native version ordering compares mixed numeric/text segments rather than standard semver.
+  let matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::SemVerValueMatch(
+            SemVerValueMatch {
+              operator: Operator::OPERATOR_LESS_THAN_OR_EQUAL.into(),
+              match_value: "1.5.foo.0".to_string(),
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(matcher),
+    &[make_emit_counter_action("version", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-version-field", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  let fixture = browser_workflow_fixture_with_user(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_version_field_workflow_fixture",
+    &[
+      ("greater-text", 0, 0, &[], Some("1.5.fox")),
+      ("less-text", 100, 100, &["metric:version:1"], Some("1.5.fo")),
+      (
+        "zero-padded",
+        200,
+        200,
+        &["metric:version:1"],
+        Some("1.05.fo"),
+      ),
+      (
+        "extra-zero",
+        300,
+        300,
+        &["metric:version:1"],
+        Some("1.5.fo.0"),
+      ),
+      ("mixed", 400, 400, &["metric:version:1"], Some("1.5.1.0")),
+      ("later-major", 500, 500, &[], Some("2.0")),
+      ("unset", 600, 600, &[], None),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_VERSION_FIELD_FIXTURE_OUT", &fixture);
 }
 
 #[test]
