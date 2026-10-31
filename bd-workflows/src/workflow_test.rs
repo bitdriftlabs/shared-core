@@ -223,6 +223,7 @@ fn browser_workflow_fixture_with_roll(
       "actions": actions,
       "runs": runs,
       "savedFields": saved_fields,
+      "tracingActive": workflow.runs().iter().any(Run::tracing_active),
     }));
   }
   json!({
@@ -244,6 +245,7 @@ fn browser_fixture_metric_actions(result: &WorkflowResult<'_>) -> Vec<String> {
         };
         format!("metric:{}:{value}", metric.id)
       },
+      TriggeredAction::StartTracing => "startTracing".to_string(),
       _ => panic!("unexpected fixture action"),
     })
     .collect()
@@ -1019,6 +1021,29 @@ fn export_browser_generated_log_workflow_fixture() {
       "events": output,
     }),
   );
+}
+
+#[test]
+fn export_browser_tracing_workflow_fixture() {
+  let c = state("C");
+  let b = state("B").declare_transition(&c, rule!(message_equals("finish")));
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_start_tracing_action()],
+  );
+  let proto = WorkflowBuilder::new("native-tracing", &[&a, &b, &c]).build();
+  let fixture = browser_workflow_fixture(
+    proto,
+    "bd-workflows/src/workflow_test.rs::export_browser_tracing_workflow_fixture",
+    &[
+      ("start", 0, 0, &["startTracing"]),
+      ("unrelated", 100, 100, &[]),
+      ("finish", 200, 200, &[]),
+      ("start", 300, 300, &["startTracing"]),
+    ],
+  );
+  maybe_write_browser_fixture("BROWSER_TRACING_FIXTURE_OUT", &fixture);
 }
 
 #[test]
