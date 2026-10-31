@@ -244,6 +244,127 @@ async fn export_browser_configuration_replacement_fixture() {
   }
 }
 
+#[tokio::test]
+async fn export_browser_sibling_configuration_replacement_fixture() {
+  use bd_proto::protos::workflow::workflow as workflow_proto;
+  use protobuf::Message as _;
+  use serde_json::json;
+
+  let terminal = state("end");
+  let a_waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("a-end")));
+  let a_start =
+    state("start").declare_transition(&a_waiting, rule!(message_equals("a-start"); times 2));
+  let a_changed =
+    state("start").declare_transition(&a_waiting, rule!(message_equals("a-new"); times 2));
+  let b_waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("b-end")));
+  let b_start =
+    state("start").declare_transition(&b_waiting, rule!(message_equals("b-start"); times 2));
+  let original_a = WorkflowBuilder::new("a", &[&a_start, &a_waiting, &terminal]).build();
+  let changed_a = WorkflowBuilder::new("a", &[&a_changed, &a_waiting, &terminal]).build();
+  let sibling = WorkflowBuilder::new("b", &[&b_start, &b_waiting, &terminal]).build();
+  let encode = |workflows| {
+    base64::engine::general_purpose::STANDARD.encode(
+      workflow_proto::WorkflowsConfiguration {
+        workflows,
+        ..Default::default()
+      }
+      .write_to_bytes()
+      .unwrap(),
+    )
+  };
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![
+        Config::new(original_a.clone(), WorkflowDebugMode::None).unwrap(),
+        Config::new(sibling.clone(), WorkflowDebugMode::None).unwrap(),
+      ],
+    ))
+    .await;
+  let mut steps = Vec::new();
+  macro_rules! record {
+    ($operation:expr) => {{
+      let workflows = engine
+        .configs
+        .iter()
+        .zip(&engine.state.workflows)
+        .map(|(config, workflow)| {
+          let runs: Vec<Vec<serde_json::Value>> = workflow
+            .runs()
+            .iter()
+            .map(|run| {
+              run.traversals
+                .iter()
+                .map(|traversal| {
+                  json!({
+                    "state": config.inner().states()[traversal.state_index].id(),
+                    "counts": traversal.matched_logs_counts,
+                  })
+                })
+                .collect()
+            })
+            .collect();
+          json!({ "id": config.inner().id(), "runs": runs })
+        })
+        .collect::<Vec<_>>();
+      steps.push(json!({ "operation": $operation, "workflows": workflows }));
+    }};
+  }
+
+  engine.process_log(TestLog::new("b-start"));
+  record!("log:b-start");
+  engine.process_log(TestLog::new("a-start"));
+  record!("log:a-start");
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![
+      Config::new(changed_a.clone(), WorkflowDebugMode::None).unwrap(),
+      Config::new(sibling.clone(), WorkflowDebugMode::None).unwrap(),
+    ],
+  ));
+  record!("config:changed");
+  engine.process_log(TestLog::new("b-start"));
+  record!("log:b-start");
+  engine.process_log(TestLog::new("a-start"));
+  record!("log:a-start");
+  engine.process_log(TestLog::new("a-new"));
+  record!("log:a-new");
+  engine.process_log(TestLog::new("b-end"));
+  record!("log:b-end");
+  engine.process_log(TestLog::new("a-new"));
+  record!("log:a-new");
+  engine.process_log(TestLog::new("a-end"));
+  record!("log:a-end");
+
+  let changed = &steps[2]["workflows"];
+  let changed_a_runs = changed
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|workflow| workflow["id"] == "a")
+    .unwrap();
+  let sibling_runs = changed
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|workflow| workflow["id"] == "b")
+    .unwrap();
+  assert_eq!(changed_a_runs["runs"], json!([]));
+  assert_eq!(sibling_runs["runs"][1][0]["counts"], json!([1]));
+  if let Ok(path) = std::env::var("BROWSER_SIBLING_REPLACEMENT_FIXTURE_OUT") {
+    std::fs::write(
+      path,
+      serde_json::to_vec_pretty(&json!({
+        "source": "bd-workflows/src/engine_test.rs::export_browser_sibling_configuration_replacement_fixture",
+        "originalWorkflowBytesBase64": encode(vec![original_a, sibling.clone()]),
+        "changedWorkflowBytesBase64": encode(vec![changed_a, sibling]),
+        "steps": steps,
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  }
+}
+
 pub(super) fn workflow_command_rule() -> Rule {
   Rule {
     rule_type: Some(Rule_type::MatchRunCommand(MatchRunCommand {
