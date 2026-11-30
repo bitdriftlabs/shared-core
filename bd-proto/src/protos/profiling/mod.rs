@@ -7,6 +7,5 @@
 
 pub mod crash;
 pub mod stack_profile;
-pub mod thread_snapshot;
 
 use bd_pgv::generated::protos::validate;
