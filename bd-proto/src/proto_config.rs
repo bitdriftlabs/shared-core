@@ -74,7 +74,6 @@ pub fn get_proto_configs() -> Vec<ProtoConfig> {
       inputs: &[
         "../api/src/bitdrift/public/unary/issues/v1/crash.proto",
         "../api/src/bitdrift_public/protobuf/profiling/v1/stack_profile.proto",
-        "../api/src/bitdrift_public/protobuf/profiling/v1/thread_snapshot.proto",
       ],
       includes: PROTO_INCLUDES,
       use_tokio_bytes: false,
