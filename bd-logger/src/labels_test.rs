@@ -8,7 +8,7 @@
 use super::{InitialLabels, Key, LABELS_KEY, LabelsState, LabelsUpdate, LabelsWriter};
 use crate::LoggerBuilder;
 use crate::directory_lock::DirectoryLock;
-use crate::test::setup::create_minimal_init_params;
+use crate::test::setup::{Setup, SetupOptions, create_minimal_init_params};
 use bd_key_value::{Storage, Store};
 use bd_metadata::labels::Labels;
 use bd_test_helpers::session::{DiskStorage, InMemoryStorage, in_memory_store};
@@ -152,27 +152,36 @@ async fn labels_writer_persists_live_updates_after_a_failed_write() {
   task.await.unwrap();
 }
 
-#[tokio::test]
-async fn corrupt_persistence_is_explicit_and_clear_can_recover_it() {
-  let store = in_memory_store();
-  store
-    .set_internal_string(&Key::new(LABELS_KEY.key()), "broken")
-    .unwrap();
+#[test]
+fn corrupt_persisted_labels_do_not_prevent_handshake() {
+  let directory = Arc::new(TempDir::new().unwrap());
+  let store = Store::new(Box::new(DiskStorage::new(directory.path().join("store"))));
+  let key = Key::new(LABELS_KEY.key());
+  store.set_internal_string(&key, "broken").unwrap();
+
+  let mut setup = Setup::new_with_options(SetupOptions {
+    sdk_directory: directory,
+    disk_storage: true,
+    ..Default::default()
+  });
+  let (_, handshake) = setup.server.blocking_next_handshake_request().unwrap();
   assert!(
-    initialize(InitialLabels::UseExisting, store.clone())
-      .await
-      .is_err()
-  );
-  assert!(
-    initialize(InitialLabels::None, store)
-      .await
+    handshake
+      .state_update
+      .labels_update
+      .as_ref()
       .unwrap()
+      .labels
       .is_empty()
+  );
+  assert_eq!(
+    store.get_internal_string(&key).unwrap().as_deref(),
+    Some("broken")
   );
 }
 
 #[tokio::test]
-async fn invalid_persisted_label_map_is_rejected() {
+async fn invalid_persisted_label_map_is_ignored() {
   let store = in_memory_store();
   store
     .set_internal(
@@ -183,7 +192,12 @@ async fn invalid_persisted_label_map_is_rejected() {
       },
     )
     .unwrap();
-  assert!(initialize(InitialLabels::UseExisting, store).await.is_err());
+  assert!(
+    initialize(InitialLabels::UseExisting, store)
+      .await
+      .unwrap()
+      .is_empty()
+  );
 }
 
 #[tokio::test]

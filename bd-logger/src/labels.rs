@@ -21,6 +21,20 @@ use tokio::sync::watch;
 
 const LABELS_KEY: Key<LabelsUpdate> = Key::new("application_labels.1");
 
+fn restore_labels(store: &Store) -> Labels {
+  store
+    .get_internal(&LABELS_KEY)
+    .and_then(|value| {
+      let labels = value.map_or_default(|value| value.labels.into_iter().collect());
+      labels::validate(&labels)?;
+      Ok(labels)
+    })
+    .unwrap_or_else(|error| {
+      log::warn!("failed to restore application labels; starting without labels: {error:#}");
+      Labels::new()
+    })
+}
+
 fn persist_labels(store: &Store, labels: &Labels) -> anyhow::Result<()> {
   store.set_internal(&LABELS_KEY, &labels_update(labels))
 }
@@ -86,13 +100,7 @@ impl LabelsWriter {
     let persisted = directory_lock
       .run_blocking(move || {
         let labels = match initial {
-          InitialLabels::UseExisting => {
-            let labels = storage
-              .get_internal(&LABELS_KEY)?
-              .map_or_default(|value| value.labels.into_iter().collect());
-            labels::validate(&labels)?;
-            return Ok(labels);
-          },
+          InitialLabels::UseExisting => return Ok(restore_labels(&storage)),
           InitialLabels::Set(labels) => labels,
           InitialLabels::None => Labels::new(),
         };
@@ -141,7 +149,13 @@ impl LabelsWriter {
       .await
     {
       Ok(next) => self.persisted = next,
-      Err(error) => log::warn!("failed to persist application labels: {error:#}"),
+      Err(error) => {
+        // Retry on the next label change or graceful shutdown. Storage recovery and no-op
+        // setters don't wake this writer.
+        // TODO: Add a bounded backoff if labels need to survive crashes after transient failures
+        // without waiting for another mutation.
+        log::warn!("failed to persist application labels: {error:#}");
+      },
     }
   }
 }
