@@ -5,7 +5,7 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
-pub mod crash;
+pub mod stack;
 pub mod stack_profile;
 
 use bd_pgv::generated::protos::validate;
