@@ -5,7 +5,15 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
-use super::{InitialLabels, Key, LABELS_KEY, LabelsState, LabelsUpdate, LabelsWriter};
+use super::{
+  InitialLabels,
+  Key,
+  LABELS_KEY,
+  LabelsState,
+  LabelsUpdate,
+  LabelsWriter,
+  persist_labels,
+};
 use crate::LoggerBuilder;
 use crate::directory_lock::DirectoryLock;
 use crate::test::setup::{Setup, SetupOptions, create_minimal_init_params};
@@ -91,7 +99,7 @@ async fn shutdown_persists_latest_labels_and_rejects_later_updates() {
 #[derive(Default)]
 struct FailOnceStorage {
   inner: InMemoryStorage,
-  failed: AtomicBool,
+  failed: Arc<AtomicBool>,
   attempted: Arc<Notify>,
 }
 
@@ -112,6 +120,38 @@ impl Storage for FailOnceStorage {
 
   fn delete(&self, key: &str) -> anyhow::Result<()> {
     self.inner.delete(key)
+  }
+}
+
+#[tokio::test]
+async fn failed_initial_write_keeps_requested_labels_and_retries_on_shutdown() {
+  let saved = Labels::from([("channel".to_string(), "old".to_string())]);
+  let replacement = Labels::from([("channel".to_string(), "new".to_string())]);
+  for (initial, expected) in [
+    (InitialLabels::Set(replacement.clone()), replacement),
+    (InitialLabels::None, Labels::new()),
+  ] {
+    let directory = TempDir::new().unwrap();
+    let lock = DirectoryLock::try_acquire(directory.path().to_path_buf())
+      .await
+      .unwrap();
+    let storage = FailOnceStorage::default();
+    let failed = storage.failed.clone();
+    let store = Arc::new(Store::new(Box::new(storage)));
+    failed.store(true, Ordering::Relaxed);
+    persist_labels(&store, &saved).unwrap();
+    failed.store(false, Ordering::Relaxed);
+
+    let state = Arc::new(LabelsState::default());
+    let writer = LabelsWriter::initialize(state.clone(), store.clone(), initial, Arc::new(lock))
+      .await
+      .unwrap();
+    assert_eq!(*state.updates.borrow(), expected);
+    let read = || store.get_internal(&LABELS_KEY).unwrap().unwrap().labels;
+    assert_eq!(read().into_iter().collect::<Labels>(), saved);
+
+    writer.run(future::ready(())).await;
+    assert_eq!(read().into_iter().collect::<Labels>(), expected);
   }
 }
 

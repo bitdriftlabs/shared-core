@@ -84,7 +84,7 @@ impl LabelsState {
 pub struct LabelsWriter {
   state: Arc<LabelsState>,
   updates: watch::Receiver<Labels>,
-  persisted: Labels,
+  persisted: Option<Labels>,
   store: Arc<Store>,
   directory_lock: Arc<DirectoryLock>,
 }
@@ -97,18 +97,24 @@ impl LabelsWriter {
     directory_lock: Arc<DirectoryLock>,
   ) -> anyhow::Result<Self> {
     let storage = store.clone();
-    let persisted = directory_lock
+    let (labels, saved) = directory_lock
       .run_blocking(move || {
         let labels = match initial {
-          InitialLabels::UseExisting => return Ok(restore_labels(&storage)),
+          InitialLabels::UseExisting => return Ok((restore_labels(&storage), true)),
           InitialLabels::Set(labels) => labels,
           InitialLabels::None => Labels::new(),
         };
-        persist_labels(&storage, &labels)?;
-        Ok(labels)
+        let saved = persist_labels(&storage, &labels)
+          .inspect_err(|error| {
+            log::warn!("failed to persist initial application labels: {error:#}");
+          })
+          .is_ok();
+        Ok((labels, saved))
       })
       .await?;
-    state.updates.send_replace(persisted.clone());
+    // A failed initial write leaves the snapshot pending, including an explicit empty clear.
+    let persisted = saved.then(|| labels.clone());
+    state.updates.send_replace(labels);
     let updates = state.updates.subscribe();
     *state.active.lock() = true;
     Ok(Self {
@@ -136,7 +142,7 @@ impl LabelsWriter {
 
   async fn persist_latest(&mut self) {
     let next = self.updates.borrow_and_update().clone();
-    if next == self.persisted {
+    if self.persisted.as_ref() == Some(&next) {
       return;
     }
     let store = self.store.clone();
@@ -148,7 +154,7 @@ impl LabelsWriter {
       })
       .await
     {
-      Ok(next) => self.persisted = next,
+      Ok(next) => self.persisted = Some(next),
       Err(error) => {
         // Retry on the next label change or graceful shutdown. Storage recovery and no-op
         // setters don't wake this writer.
