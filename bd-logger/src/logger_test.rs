@@ -8,7 +8,8 @@
 use super::{Stats, with_thread_local_logger_guard};
 use crate::app_version::Repository;
 use crate::device_command::RegisteredCommandDispatcher;
-use crate::labels::{InitialLabels, LabelsState};
+use crate::directory_lock::DirectoryLock;
+use crate::labels::{InitialLabels, LabelsState, LabelsWriter};
 use crate::logger::CaptureSession;
 use crate::{LoggerHandle, async_log_buffer};
 use bd_client_stats_store::Collector;
@@ -34,14 +35,26 @@ fn event_buffer(total_limit_bytes: usize) -> EventBuffer {
   event_buffer
 }
 
-#[test]
-fn labels_mutations_publish_only_actual_changes_without_using_the_event_queue() {
+#[tokio::test]
+async fn labels_mutations_publish_only_actual_changes_without_using_the_event_queue() {
   let buffer = event_buffer(0);
   let directory = TempDir::new().unwrap();
   let session_strategy = no_timeout(directory.path()).strategy();
   let store = in_memory_store();
+  let labels = Arc::new(LabelsState::default());
+  let lock = DirectoryLock::try_acquire(directory.path().to_path_buf())
+    .await
+    .unwrap();
+  let _writer = LabelsWriter::initialize(
+    labels.clone(),
+    store.clone(),
+    InitialLabels::UseExisting,
+    Arc::new(lock),
+  )
+  .await
+  .unwrap();
   let handle = LoggerHandle {
-    labels: Arc::new(LabelsState::new(InitialLabels::default(), store.clone()).unwrap()),
+    labels,
     tx: async_log_buffer::Sender::from_event_buffer(buffer, session_strategy.clone()),
     stats: Stats::new(&Collector::default().scope("")),
     session_strategy,
@@ -95,7 +108,7 @@ async fn thread_local_logger_guard() {
     async_log_buffer::Sender::from_event_buffer(event_buffer.clone(), session_strategy.clone());
   let store = in_memory_store();
   let handle = LoggerHandle {
-    labels: Arc::new(LabelsState::new(InitialLabels::default(), store.clone()).unwrap()),
+    labels: Arc::new(LabelsState::default()),
     tx: sender,
     stats: Stats::new(&Collector::default().scope("")),
     session_strategy,
@@ -141,7 +154,7 @@ async fn session_id_is_rejected_while_reentrancy_guard_is_held() {
     async_log_buffer::Sender::from_event_buffer(event_buffer(1024), session_strategy.clone());
   let store = in_memory_store();
   let handle = LoggerHandle {
-    labels: Arc::new(LabelsState::new(InitialLabels::default(), store.clone()).unwrap()),
+    labels: Arc::new(LabelsState::default()),
     tx: sender,
     stats: Stats::new(&Collector::default().scope("")),
     session_strategy,
@@ -173,7 +186,7 @@ async fn register_opaque_entity_id_updates_queue_and_watch() {
   let store = in_memory_store();
   let (opaque_entity_updates_tx, opaque_entity_updates_rx) = watch::channel(None);
   let handle = LoggerHandle {
-    labels: Arc::new(LabelsState::new(InitialLabels::default(), store.clone()).unwrap()),
+    labels: Arc::new(LabelsState::default()),
     tx: sender,
     stats: Stats::new(&Collector::default().scope("")),
     session_strategy,
@@ -227,7 +240,7 @@ async fn register_opaque_entity_id_does_not_update_watch_when_queueing_fails() {
   let store = in_memory_store();
   let (opaque_entity_updates_tx, opaque_entity_updates_rx) = watch::channel(None);
   let handle = LoggerHandle {
-    labels: Arc::new(LabelsState::new(InitialLabels::default(), store.clone()).unwrap()),
+    labels: Arc::new(LabelsState::default()),
     tx: sender,
     stats: Stats::new(&Collector::default().scope("")),
     session_strategy,

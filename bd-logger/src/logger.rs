@@ -206,17 +206,20 @@ pub struct LoggerHandle {
 }
 
 impl LoggerHandle {
-  /// Replaces the persisted labels and publishes them for the next state update.
+  /// Replaces the active labels for the next state update. Persistence runs in the background.
+  /// Returns an error for invalid labels or if the logger is not accepting updates.
   pub fn replace_labels(&self, labels: Labels) -> anyhow::Result<()> {
     self.labels.update(|next| *next = labels)
   }
 
+  /// Sets one label with the same readiness and persistence semantics as `replace_labels`.
   pub fn set_label(&self, key: String, value: String) -> anyhow::Result<()> {
     self.labels.update(|next| {
       next.insert(key, value);
     })
   }
 
+  /// Removes one label with the same readiness and persistence semantics as `replace_labels`.
   pub fn remove_label(&self, key: &str) -> anyhow::Result<()> {
     labels::validate(&Labels::from([(key.to_string(), String::new())]))?;
     self.labels.update(|next| {
@@ -224,10 +227,12 @@ impl LoggerHandle {
     })
   }
 
+  /// Clears all labels with the same readiness and persistence semantics as `replace_labels`.
   pub fn clear_labels(&self) -> anyhow::Result<()> {
     self.replace_labels(Labels::new())
   }
 
+  /// Returns the active labels, or an empty map until label initialization completes.
   #[must_use]
   pub fn current_labels(&self) -> Labels {
     self.labels.updates.borrow().clone()

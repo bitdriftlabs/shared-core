@@ -20,7 +20,7 @@ use crate::device_command::{
 use crate::directory_lock::DirectoryLock;
 use crate::flush_registry::PendingTriggerUploadsStore;
 use crate::internal::InternalLogger;
-use crate::labels::{InitialLabels, LabelsState};
+use crate::labels::{InitialLabels, LabelsState, LabelsWriter};
 use crate::log_replay::LoggerReplay;
 use crate::logger::{Logger, PendingEntityIdUpdate, TestHooks};
 use crate::logging_state::UninitializedLoggingContext;
@@ -361,10 +361,10 @@ impl LoggerBuilder {
     let collector = Collector::new(Some(max_dynamic_stats));
 
     let scope = collector.scope("");
-    let labels = Arc::new(LabelsState::new(
-      self.initial_labels,
-      self.params.store.clone(),
-    )?);
+    if let InitialLabels::Set(labels) = &self.initial_labels {
+      bd_metadata::labels::validate(labels)?;
+    }
+    let labels = Arc::new(LabelsState::default());
     let session_persistence_failures = scope.counter("session_persistence_failures");
     let stats = bd_client_stats::Stats::new(collector.clone());
     let (sleep_mode_active_tx, sleep_mode_active_rx) =
@@ -512,23 +512,31 @@ impl LoggerBuilder {
       // Acquire exclusive lock on the SDK directory to prevent multiple processes from
       // accessing it simultaneously. The lock is acquired asynchronously using spawn_blocking
       // internally to avoid blocking the async runtime.
-      let _directory_lock =
-        match DirectoryLock::try_acquire(self.params.sdk_directory.clone()).await {
-          Ok(lock) => {
-            log::info!("Successfully acquired directory lock for SDK directory");
-            lock
-          },
-          Err(e) => {
-            log::warn!(
-              "Failed to acquire directory lock, another process may be using this directory: \
-               {e:?}. Logger will operate in no-op mode."
-            );
+      let directory_lock = match DirectoryLock::try_acquire(self.params.sdk_directory.clone()).await
+      {
+        Ok(lock) => {
+          log::info!("Successfully acquired directory lock for SDK directory");
+          Arc::new(lock)
+        },
+        Err(e) => {
+          log::warn!(
+            "Failed to acquire directory lock, another process may be using this directory: \
+             {e:?}. Logger will operate in no-op mode."
+          );
 
-            // Return early, effectively turning this into a no-op event loop. We don't want to
-            // return an error as that would flag this as an unexpected error.
-            return Ok(());
-          },
-        };
+          // Return early, effectively turning this into a no-op event loop. We don't want to
+          // return an error as that would flag this as an unexpected error.
+          return Ok(());
+        },
+      };
+
+      let labels_writer = LabelsWriter::initialize(
+        labels.clone(),
+        self.params.store.clone(),
+        self.initial_labels,
+        directory_lock.clone(),
+      )
+      .await?;
 
       runtime_loader.try_load_persisted_config().await;
       init_lifecycle.set(bd_client_common::init_lifecycle::InitLifecycle::RuntimeLoaded);
@@ -753,6 +761,7 @@ impl LoggerBuilder {
       UnexpectedErrorHandler::register_stats(&scope);
 
       let mut api_shutdown = shutdown_handle.make_shutdown();
+      let mut labels_shutdown = shutdown_handle.make_shutdown();
       try_join!(
         async move {
           tokio::select! {
@@ -810,6 +819,11 @@ impl LoggerBuilder {
         async move {
           workflow_upload_worker.run().await;
           log::debug!("logger workflow attachment worker stopped");
+          Ok(())
+        }
+        .boxed(),
+        async move {
+          labels_writer.run(labels_shutdown.cancelled()).await;
           Ok(())
         }
         .boxed(),
