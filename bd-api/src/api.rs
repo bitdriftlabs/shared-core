@@ -31,7 +31,7 @@ use anyhow::anyhow;
 use bd_backoff::exponential::ExponentialBackoffInfinite;
 use bd_backoff::{InfiniteBackoff, SystemClock};
 use bd_client_common::file::{read_compressed_protobuf, write_compressed_protobuf};
-use bd_client_common::payload_conversion::IntoRequest;
+use bd_client_common::payload_conversion::{IntoRequest, labels_update};
 use bd_client_common::{ClientConfigurationUpdate, maybe_await};
 use bd_client_stats_store::{Counter, CounterWrapper, Scope};
 use bd_error_reporter::reporter::UnexpectedErrorHandler;
@@ -634,17 +634,7 @@ impl Api {
     let mut request = session_update.cloned().unwrap_or_default();
     request.opaque_entity_update = Some(self.current_opaque_entity_update()).into();
     if let Some(labels) = &mut self.labels_updates {
-      request.labels_update = Some(
-        bd_proto::protos::client::api::state_update_request::LabelsUpdate {
-          labels: labels
-            .borrow_and_update()
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-          ..Default::default()
-        },
-      )
-      .into();
+      request.labels_update = Some(labels_update(&labels.borrow_and_update())).into();
     }
 
     request

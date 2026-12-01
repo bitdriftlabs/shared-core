@@ -10,6 +10,7 @@
 mod tests;
 
 use crate::directory_lock::DirectoryLock;
+use bd_client_common::payload_conversion::labels_update;
 use bd_key_value::{Key, Store};
 use bd_metadata::labels::{self, Labels};
 use bd_proto::protos::client::api::state_update_request::LabelsUpdate;
@@ -21,16 +22,7 @@ use tokio::sync::watch;
 const LABELS_KEY: Key<LabelsUpdate> = Key::new("application_labels.1");
 
 fn persist_labels(store: &Store, labels: &Labels) -> anyhow::Result<()> {
-  store.set_internal(
-    &LABELS_KEY,
-    &LabelsUpdate {
-      labels: labels
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect(),
-      ..Default::default()
-    },
-  )
+  store.set_internal(&LABELS_KEY, &labels_update(labels))
 }
 
 //
@@ -90,14 +82,12 @@ impl LabelsWriter {
     initial: InitialLabels,
     directory_lock: Arc<DirectoryLock>,
   ) -> anyhow::Result<Self> {
-    let persisted = tokio::task::spawn_blocking({
-      let store = store.clone();
-      let directory_lock = directory_lock.clone();
-      move || {
-        let _directory_lock = directory_lock;
+    let storage = store.clone();
+    let persisted = directory_lock
+      .run_blocking(move || {
         let labels = match initial {
           InitialLabels::UseExisting => {
-            let labels = store
+            let labels = storage
               .get_internal(&LABELS_KEY)?
               .map_or_default(|value| value.labels.into_iter().collect());
             labels::validate(&labels)?;
@@ -106,11 +96,10 @@ impl LabelsWriter {
           InitialLabels::Set(labels) => labels,
           InitialLabels::None => Labels::new(),
         };
-        persist_labels(&store, &labels)?;
-        Ok::<_, anyhow::Error>(labels)
-      }
-    })
-    .await??;
+        persist_labels(&storage, &labels)?;
+        Ok(labels)
+      })
+      .await?;
     state.updates.send_replace(persisted.clone());
     let updates = state.updates.subscribe();
     *state.active.lock() = true;
@@ -143,18 +132,16 @@ impl LabelsWriter {
       return;
     }
     let store = self.store.clone();
-    let directory_lock = self.directory_lock.clone();
-    let write = tokio::task::spawn_blocking(move || {
-      // Aborting the logger future must not let another logger open the store mid-write.
-      let _directory_lock = directory_lock;
-      persist_labels(&store, &next)?;
-      Ok::<_, anyhow::Error>(next)
-    })
-    .await;
-    match write {
-      Ok(Ok(next)) => self.persisted = next,
-      Ok(Err(error)) => log::warn!("failed to persist application labels: {error:#}"),
-      Err(error) => log::warn!("application labels persistence task failed: {error}"),
+    match self
+      .directory_lock
+      .run_blocking(move || {
+        persist_labels(&store, &next)?;
+        Ok(next)
+      })
+      .await
+    {
+      Ok(next) => self.persisted = next,
+      Err(error) => log::warn!("failed to persist application labels: {error:#}"),
     }
   }
 }
