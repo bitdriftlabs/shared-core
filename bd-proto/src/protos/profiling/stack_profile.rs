@@ -38,9 +38,9 @@ pub struct StackProfile {
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.StackProfile.interval_ns)
     pub interval_ns: u64,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.StackProfile.binary_images)
-    pub binary_images: ::std::vec::Vec<super::crash::report::BinaryImage>,
+    pub binary_images: ::std::vec::Vec<super::stack::BinaryImage>,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.StackProfile.frames)
-    pub frames: ::std::vec::Vec<super::crash::Frame>,
+    pub frames: ::std::vec::Vec<super::stack::Frame>,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.StackProfile.stacks)
     pub stacks: ::std::vec::Vec<Stack>,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.StackProfile.threads)
@@ -355,7 +355,7 @@ impl ::protobuf::reflect::ProtobufValue for Stack {
 pub struct ThreadSamples {
     // message fields
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.ThreadSamples.thread)
-    pub thread: ::protobuf::MessageField<super::crash::report::thread_details::Thread>,
+    pub thread: ::protobuf::MessageField<super::stack::Thread>,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.profiling.v1.ThreadSamples.samples)
     pub samples: ::protobuf::MessageField<Samples>,
     // special fields
@@ -377,7 +377,7 @@ impl ThreadSamples {
     fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
         let mut fields = ::std::vec::Vec::with_capacity(2);
         let mut oneofs = ::std::vec::Vec::with_capacity(0);
-        fields.push(::protobuf::reflect::rt::v2::make_message_field_accessor::<_, super::crash::report::thread_details::Thread>(
+        fields.push(::protobuf::reflect::rt::v2::make_message_field_accessor::<_, super::stack::Thread>(
             "thread",
             |m: &ThreadSamples| { &m.thread },
             |m: &mut ThreadSamples| { &mut m.thread },
@@ -632,21 +632,21 @@ impl ::protobuf::reflect::ProtobufValue for Samples {
 
 static file_descriptor_proto_data: &'static [u8] = b"\
     \n9bitdrift_public/protobuf/profiling/v1/stack_profile.proto\x12%bitdrif\
-    t_public.protobuf.profiling.v1\x1a+bitdrift/public/unary/issues/v1/crash\
-    .proto\"\xdf\x02\n\x0cStackProfile\x12\x1f\n\x0binterval_ns\x18\x01\x20\
-    \x01(\x04R\nintervalNs\x12X\n\rbinary_images\x18\x02\x20\x03(\x0b23.bitd\
-    rift.public.unary.issues.v1.Report.BinaryImageR\x0cbinaryImages\x12>\n\
-    \x06frames\x18\x03\x20\x03(\x0b2&.bitdrift.public.unary.issues.v1.FrameR\
-    \x06frames\x12D\n\x06stacks\x18\x04\x20\x03(\x0b2,.bitdrift_public.proto\
-    buf.profiling.v1.StackR\x06stacks\x12N\n\x07threads\x18\x05\x20\x03(\x0b\
-    24.bitdrift_public.protobuf.profiling.v1.ThreadSamplesR\x07threads\",\n\
-    \x05Stack\x12#\n\rframe_indices\x18\x01\x20\x03(\rR\x0cframeIndices\"\
-    \xaf\x01\n\rThreadSamples\x12T\n\x06thread\x18\x01\x20\x01(\x0b2<.bitdri\
-    ft.public.unary.issues.v1.Report.ThreadDetails.ThreadR\x06thread\x12H\n\
-    \x07samples\x18\x02\x20\x01(\x0b2..bitdrift_public.protobuf.profiling.v1\
-    .SamplesR\x07samples\"Q\n\x07Samples\x12!\n\x0ctimestamp_ns\x18\x01\x20\
-    \x03(\x04R\x0btimestampNs\x12#\n\rstack_indices\x18\x02\x20\x03(\rR\x0cs\
-    tackIndicesb\x06proto3\
+    t_public.protobuf.profiling.v1\x1a-bitdrift_public/protobuf/stack/v1/sta\
+    ck.proto\"\xdc\x02\n\x0cStackProfile\x12\x1f\n\x0binterval_ns\x18\x01\
+    \x20\x01(\x04R\nintervalNs\x12S\n\rbinary_images\x18\x02\x20\x03(\x0b2..\
+    bitdrift_public.protobuf.stack.v1.BinaryImageR\x0cbinaryImages\x12@\n\
+    \x06frames\x18\x03\x20\x03(\x0b2(.bitdrift_public.protobuf.stack.v1.Fram\
+    eR\x06frames\x12D\n\x06stacks\x18\x04\x20\x03(\x0b2,.bitdrift_public.pro\
+    tobuf.profiling.v1.StackR\x06stacks\x12N\n\x07threads\x18\x05\x20\x03(\
+    \x0b24.bitdrift_public.protobuf.profiling.v1.ThreadSamplesR\x07threads\"\
+    ,\n\x05Stack\x12#\n\rframe_indices\x18\x01\x20\x03(\rR\x0cframeIndices\"\
+    \x9c\x01\n\rThreadSamples\x12A\n\x06thread\x18\x01\x20\x01(\x0b2).bitdri\
+    ft_public.protobuf.stack.v1.ThreadR\x06thread\x12H\n\x07samples\x18\x02\
+    \x20\x01(\x0b2..bitdrift_public.protobuf.profiling.v1.SamplesR\x07sample\
+    s\"Q\n\x07Samples\x12!\n\x0ctimestamp_ns\x18\x01\x20\x03(\x04R\x0btimest\
+    ampNs\x12#\n\rstack_indices\x18\x02\x20\x03(\rR\x0cstackIndicesb\x06prot\
+    o3\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file
@@ -664,7 +664,7 @@ pub fn file_descriptor() -> &'static ::protobuf::reflect::FileDescriptor {
     file_descriptor.get(|| {
         let generated_file_descriptor = generated_file_descriptor_lazy.get(|| {
             let mut deps = ::std::vec::Vec::with_capacity(1);
-            deps.push(super::crash::file_descriptor().clone());
+            deps.push(super::stack::file_descriptor().clone());
             let mut messages = ::std::vec::Vec::with_capacity(4);
             messages.push(StackProfile::generated_message_descriptor_data());
             messages.push(Stack::generated_message_descriptor_data());
