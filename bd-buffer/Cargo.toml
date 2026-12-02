@@ -41,6 +41,6 @@ bd-test-helpers           = { path = "../bd-test-helpers", default-features = fa
 bd-test-helpers-core.path = "../bd-test-helpers-core"
 ctor.workspace            = true
 itertools.workspace       = true
-parameterized.workspace   = true
+rstest.workspace          = true
 tempfile.workspace        = true
 tokio-test.workspace      = true
