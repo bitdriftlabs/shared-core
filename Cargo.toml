@@ -153,7 +153,6 @@ opentelemetry_sdk = { version = "0.33.1", features = [
 ] }
 
 ordered-float      = { version = "5.5.1", features = ["serde"] }
-parameterized      = "2.1.0"
 parking_lot        = "0.13.0"
 pretty_assertions  = "1.4.1"
 prometheus         = "0.14.0"

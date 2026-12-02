@@ -27,7 +27,7 @@ use crate::{AbslCode, Error};
 use assert_matches::assert_matches;
 use bd_client_stats_store::Collector;
 use bd_log_primitives::LossyIntToU32;
-use parameterized::parameterized;
+use rstest::rstest;
 use std::any::Any;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -128,8 +128,10 @@ impl Drop for Helper {
 }
 
 // Test basic error cases.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn errors(test_type: TestType) {
+#[rstest]
+fn errors(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(100, test_type);
   let helper = &mut root.helper;
 
@@ -206,8 +208,10 @@ fn errors(test_type: TestType) {
 }
 
 // Make sure calling shutdown multiple times works.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn multiple_shutdown(test_type: TestType) {
+#[rstest]
+fn multiple_shutdown(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let helper = Helper::new(30, test_type);
 
   helper.helper.buffer.shutdown();
@@ -215,8 +219,10 @@ fn multiple_shutdown(test_type: TestType) {
 }
 
 // Basic test of aligned writes and reads that are interleaved.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn aligned_interleaved(test_type: TestType) {
+#[rstest]
+fn aligned_interleaved(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(100, test_type);
   let helper = &mut root.helper;
 
@@ -240,8 +246,10 @@ fn aligned_interleaved(test_type: TestType) {
 }
 
 // Aligned double writes and double reads (not interleaved).
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn aligned_non_interleaved(test_type: TestType) {
+#[rstest]
+fn aligned_non_interleaved(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -273,8 +281,10 @@ fn aligned_non_interleaved(test_type: TestType) {
 }
 
 // Non-aligned interleaved writes and reads that also show wrapping when there is not enough space.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn non_aligned_interleaved(test_type: TestType) {
+#[rstest]
+fn non_aligned_interleaved(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut helper = Helper::new(30, test_type);
   let helper = &mut helper.helper;
 
@@ -294,8 +304,10 @@ fn non_aligned_interleaved(test_type: TestType) {
 }
 
 // Non-aligned and non-interleaved reads and writes that wrap.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn non_aligned_non_interleaved(test_type: TestType) {
+#[rstest]
+fn non_aligned_non_interleaved(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut helper = Helper::new(30, test_type);
   let helper = &mut helper.helper;
 
@@ -321,8 +333,10 @@ fn non_aligned_non_interleaved(test_type: TestType) {
 }
 
 // Aligned writes until overwritten, and then read.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_then_read_aligned(test_type: TestType) {
+#[rstest]
+fn overwrite_then_read_aligned(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -347,8 +361,10 @@ fn overwrite_then_read_aligned(test_type: TestType) {
 }
 
 // Unaligned writes until overwritten, and then read.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_then_read_unaligned(test_type: TestType) {
+#[rstest]
+fn overwrite_then_read_unaligned(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -372,8 +388,10 @@ fn overwrite_then_read_unaligned(test_type: TestType) {
 }
 
 // Using all aligned writes, overwrite though 2 cycles to make sure the next read wraps properly.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_at_wrap_then_read_aligned(test_type: TestType) {
+#[rstest]
+fn overwrite_at_wrap_then_read_aligned(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -402,8 +420,10 @@ fn overwrite_at_wrap_then_read_aligned(test_type: TestType) {
 }
 
 // Using unaligned writes, overwrite though 2 cycles to make sure the next read wraps properly.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_at_wrap_then_read_unaligned(test_type: TestType) {
+#[rstest]
+fn overwrite_at_wrap_then_read_unaligned(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -426,8 +446,10 @@ fn overwrite_at_wrap_then_read_unaligned(test_type: TestType) {
 }
 
 // Overwrite more than 1 record and show that we advance.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_multiple_records(test_type: TestType) {
+#[rstest]
+fn overwrite_multiple_records(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -453,8 +475,10 @@ fn overwrite_multiple_records(test_type: TestType) {
 }
 
 // Overwrite multiple records at once which leads to no more data available to read.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_multiple_records_nothing_left_to_read(test_type: TestType) {
+#[rstest]
+fn overwrite_multiple_records_nothing_left_to_read(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
 
@@ -478,8 +502,10 @@ fn overwrite_multiple_records_nothing_left_to_read(test_type: TestType) {
 
 // Makes sure that we correctly overwrite any small records in the wrap gap during a wrap. This is
 // the same as the "spsc_buffer_corpus/crash_1" fuzz corpus.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn overwrite_short_record_during_wrap(test_type: TestType) {
+#[rstest]
+fn overwrite_short_record_during_wrap(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(36, test_type);
   let helper = &mut root.helper;
 
@@ -499,8 +525,10 @@ fn overwrite_short_record_during_wrap(test_type: TestType) {
 }
 
 // Test a blocking read using 2 threads.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn blocking_read(test_type: TestType) {
+#[rstest]
+fn blocking_read(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut helper = Helper::new(30, test_type);
   let helper = &mut helper.helper;
   let mut consumer = helper.consumer.take().unwrap();
@@ -518,8 +546,10 @@ fn blocking_read(test_type: TestType) {
 }
 
 // Test a blocking read followed by a shutdown.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn blocking_read_then_shutdown(test_type: TestType) {
+#[rstest]
+fn blocking_read_then_shutdown(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut helper = Helper::new(30, test_type);
   let helper = &mut helper.helper;
   let mut consumer = helper.consumer.take().unwrap();
@@ -541,8 +571,10 @@ fn blocking_read_then_shutdown(test_type: TestType) {
 }
 
 // Make sure buffer_->blockingFlush()/waitForDrain() work when there is nothing in the buffer.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn flush_wait_for_drain_no_data(test_type: TestType) {
+#[rstest]
+fn flush_wait_for_drain_no_data(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut helper = Helper::new(30, test_type);
   let helper = &mut helper.helper;
   helper.buffer.flush();
@@ -550,8 +582,10 @@ fn flush_wait_for_drain_no_data(test_type: TestType) {
 }
 
 // Basic verification of lock(), trying to lock() multiple times, etc.
-#[parameterized(test_type = {TestType::Volatile, TestType::NonVolatile, TestType::Aggregate})]
-fn lock(test_type: TestType) {
+#[rstest]
+fn lock(
+  #[values(TestType::Volatile, TestType::NonVolatile, TestType::Aggregate)] test_type: TestType,
+) {
   let mut root = Helper::new(30, test_type);
   let helper = &mut root.helper;
   let handle = helper.buffer.clone().lock();
