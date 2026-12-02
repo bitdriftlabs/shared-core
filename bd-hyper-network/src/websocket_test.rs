@@ -44,7 +44,7 @@ async fn websocket_bridges_binary_records_and_can_open_a_replacement_after_close
     let server = async {
       for _ in 0 .. 2 {
         let (tcp, _) = listener.accept().await.unwrap();
-        #[expect(
+        #[allow(
           clippy::result_large_err,
           reason = "Tungstenite fixes the callback error type"
         )]
