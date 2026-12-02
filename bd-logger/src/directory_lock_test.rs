@@ -6,7 +6,9 @@
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
 use super::DirectoryLock;
+use std::sync::Arc;
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn acquires_lock_on_new_directory() {
@@ -68,6 +70,31 @@ async fn second_lock_fails_while_first_is_held() {
   // Error should mention lock acquisition failure
   let err = result.unwrap_err();
   assert!(err.to_string().contains("failed to acquire lock"));
+}
+
+#[tokio::test]
+async fn blocking_io_keeps_directory_locked_when_its_awaiter_is_aborted() {
+  let directory = TempDir::new().unwrap();
+  let path = directory.path().to_path_buf();
+  let lock = Arc::new(DirectoryLock::try_acquire(path.clone()).await.unwrap());
+  let (started_tx, started_rx) = oneshot::channel();
+  let (release_tx, release_rx) = oneshot::channel();
+  let task = tokio::spawn(async move {
+    lock
+      .run_blocking(move || {
+        started_tx.send(()).unwrap();
+        release_rx.blocking_recv()?;
+        Ok(())
+      })
+      .await
+  });
+  started_rx.await.unwrap();
+  task.abort();
+  assert!(task.await.unwrap_err().is_cancelled());
+
+  let contender = DirectoryLock::try_acquire(path).await;
+  release_tx.send(()).unwrap();
+  assert!(contender.is_err());
 }
 
 #[tokio::test]

@@ -14,7 +14,9 @@
 // to wrap them up in additional type information in order to differentiate between the two of
 // them.
 
+use bd_metadata::labels::Labels;
 use bd_proto::protos::client::api::api_request::Request_type;
+use bd_proto::protos::client::api::state_update_request::LabelsUpdate;
 use bd_proto::protos::client::api::{
   ApiRequest,
   ConfigurationUpdateAck,
@@ -39,6 +41,17 @@ pub trait IntoRequest {
 
 pub struct RuntimeConfigurationUpdateAck(pub ConfigurationUpdateAck);
 pub struct ClientConfigurationUpdateAck(pub ConfigurationUpdateAck);
+
+#[must_use]
+pub fn labels_update(labels: &Labels) -> LabelsUpdate {
+  LabelsUpdate {
+    labels: labels
+      .iter()
+      .map(|(key, value)| (key.clone(), value.clone()))
+      .collect(),
+    ..Default::default()
+  }
+}
 
 // Helper macro for defining IntoRequest for a wrapper type where an inner request type is wrapped
 // using the provided oneof branch.

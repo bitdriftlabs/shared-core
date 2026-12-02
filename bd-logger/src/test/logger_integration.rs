@@ -28,6 +28,7 @@ use action_flush_buffers::Streaming as FlushStreaming;
 use action_flush_buffers::streaming::{TerminationCriterion, termination_criterion};
 use assert_matches::assert_matches;
 use bd_api::{Metadata, Platform};
+use bd_client_common::payload_conversion::{IntoRequest as _, RuntimeConfigurationUpdateAck};
 use bd_client_common::safe_file_cache::load_cache_retry_count_from_file;
 use bd_error_reporter::reporter::UnexpectedErrorHandler;
 use bd_log_matcher::builder::{and, feature_flag_equals, field_equals, message_equals};
@@ -56,14 +57,18 @@ use bd_proto::protos::bdtail::bdtail_config::{
   BdTailStream,
   DeviceCommandRequest,
 };
+use bd_proto::protos::client::api::api_response::Response_type;
 use bd_proto::protos::client::api::configuration_update::{StateOfTheWorld, Update_type};
 use bd_proto::protos::client::api::debug_data_request::WorkflowTransitionDebugData;
 use bd_proto::protos::client::api::log_upload_intent_request::Intent_type;
 use bd_proto::protos::client::api::{
+  ApiResponse,
   ArtifactPayloadEncoding,
   ClientStateUpdate,
+  ConfigurationUpdateAck,
   DebugDataRequest,
   DeviceCommandUpdate,
+  HandshakeResponse,
   UploadArtifactRequest,
   client_state_update,
   debug_data_request,
@@ -806,40 +811,52 @@ fn log_upload_attributes_override() {
 #[test]
 fn api_bandwidth_counters() {
   let mut setup = Setup::new();
+  let (stream_id, handshake) = setup.server.blocking_next_handshake_request().unwrap();
+  assert_eq!(stream_id, setup.current_api_stream().id());
 
-  setup
-    .current_api_stream()
-    .blocking_stream_action(StreamAction::SendRuntime(make_update(
-      vec![(
-        bd_runtime::runtime::resource_utilization::ResourceUtilizationEnabledFlag::path(),
-        ValueKind::Bool(false),
-      )],
-      "version".to_string(),
-    )));
-
-  // Verify that we emit counters for how much data we transmit/receive.
+  // Setup has already waited for the base runtime ACK. Don't race another update with the flush.
+  let base_runtime_ack = ConfigurationUpdateAck {
+    last_applied_version_nonce: "base".to_string(),
+    ..Default::default()
+  };
+  // Transmit counts the five-byte gRPC prefix; decompressed receive counts only protobuf bytes.
+  let expected_tx_uncompressed = handshake.into_request().compute_size()
+    + RuntimeConfigurationUpdateAck(base_runtime_ack)
+      .into_request()
+      .compute_size()
+    + 2 * 5;
+  let expected_rx_decompressed = [
+    Response_type::Handshake(HandshakeResponse::default()),
+    Response_type::RuntimeUpdate(make_update(
+      Setup::get_default_runtime_values(),
+      "base".to_string(),
+    )),
+  ]
+  .into_iter()
+  .map(|response| {
+    ApiResponse {
+      response_type: Some(response),
+      ..Default::default()
+    }
+    .compute_size()
+  })
+  .sum::<u64>();
   setup.flush_and_upload_stats();
   assert_matches!(setup.server.next_stat_upload(), Some(upload) => {
       let upload = StatsRequestHelper::new(upload);
 
-      // The handshake carries a started-session state update with a real-time start timestamp and
-      // connection analytics, plus the 38-byte encoded SDK instance identity. The protobuf
-      // timestamp's varint encoding can vary across runs, so the uncompressed transmit counter
-      // legitimately falls between 219 and 221.
       let bandwidth_tx = upload.get_counter("api:bandwidth_tx", labels! {}).unwrap();
       let bandwidth_rx = upload.get_counter("api:bandwidth_rx", labels! {}).unwrap();
-      let bandwidth_tx_uncompressed = upload
-        .get_counter("api:bandwidth_tx_uncompressed", labels! {})
-        .unwrap();
-      assert!(
-        (219..=221).contains(&bandwidth_tx_uncompressed),
-        "bandwidth_tx_uncompressed = {bandwidth_tx_uncompressed}"
+      assert_eq!(
+        upload.get_counter("api:bandwidth_tx_uncompressed", labels! {}),
+        Some(expected_tx_uncompressed)
       );
       assert!(bandwidth_tx > 100, "bandwidth_tx = {bandwidth_tx}");
       assert!(bandwidth_rx < 400, "bandwidth_rx = {bandwidth_rx}");
-      // Platform events are now enabled by default, so this runtime update only carries the
-      // resource-utilization override.
-      assert_eq!(upload.get_counter("api:bandwidth_rx_decompressed", labels! {}), Some(206));
+      assert_eq!(
+        upload.get_counter("api:bandwidth_rx_decompressed", labels! {}),
+        Some(expected_rx_decompressed)
+      );
       assert_eq!(upload.get_counter("api:stream_total", labels! {}), Some(1));
   });
 }

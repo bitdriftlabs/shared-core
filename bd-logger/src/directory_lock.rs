@@ -13,6 +13,7 @@ use anyhow::Context;
 use fs2::FileExt;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A lock on a directory to ensure exclusive access across multiple processes.
 ///
@@ -26,6 +27,19 @@ pub struct DirectoryLock {
 
 impl DirectoryLock {
   const LOCK_FILE_NAME: &'static str = ".bitdrift_lock";
+
+  /// Runs blocking I/O while retaining the lock even if the awaiting future is cancelled.
+  pub(crate) async fn run_blocking<T: Send + 'static>(
+    self: &Arc<Self>,
+    operation: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+  ) -> anyhow::Result<T> {
+    let lock = self.clone();
+    tokio::task::spawn_blocking(move || {
+      let _lock = lock;
+      operation()
+    })
+    .await?
+  }
 
   /// Attempts to acquire an exclusive lock on the specified directory asynchronously.
   ///
