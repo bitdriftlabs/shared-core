@@ -54,6 +54,15 @@ type FrameOffsetSequence = Vec<u32>;
 /// An encoded `CrashProfileSource`, already serialized into the report's builder.
 pub type CrashProfileSource<'fbb> = Option<WIPOffset<Vector<'fbb, u8>>>;
 
+/// Top-level report fields that the caller has already serialized into the report's builder.
+#[derive(Clone, Copy, Default)]
+pub struct AnrReportFields<'fbb> {
+  /// The SDK that wrote the report.
+  pub sdk: Option<WIPOffset<v_1::SDKInfo<'fbb>>>,
+  /// The exited process's encoded `CrashProfileSource`, if any.
+  pub crash_profile_source: CrashProfileSource<'fbb>,
+}
+
 const MAIN_THREAD: &str = "main";
 
 pub fn build_anr_from_app_exit<'fbb>(
@@ -62,7 +71,7 @@ pub fn build_anr_from_app_exit<'fbb>(
   device_info: &mut v_1::DeviceMetricsArgs<'fbb>,
   anr_trace: Option<MemmapView<'_>>,
   app_exit_description: Option<&str>,
-  crash_profile_source: CrashProfileSource<'fbb>,
+  fields: AnrReportFields<'fbb>,
   is_file_size_optimization_enabled: bool,
 ) -> WIPOffset<v_1::Report<'fbb>> {
   device_info.platform = v_1::Platform::Android;
@@ -73,20 +82,14 @@ pub fn build_anr_from_app_exit<'fbb>(
       device_info,
       anr_trace,
       app_exit_description,
-      crash_profile_source,
+      fields,
       is_file_size_optimization_enabled,
     )
   {
     return report;
   }
 
-  build_anr_without_trace(
-    builder,
-    app_info,
-    device_info,
-    app_exit_description,
-    crash_profile_source,
-  )
+  build_anr_without_trace(builder, app_info, device_info, app_exit_description, fields)
 }
 
 fn build_anr_from_trace<'a, 'fbb>(
@@ -95,7 +98,7 @@ fn build_anr_from_trace<'a, 'fbb>(
   device_info: &mut v_1::DeviceMetricsArgs<'fbb>,
   anr_trace: MemmapView<'a>,
   app_exit_description: Option<&str>,
-  crash_profile_source: CrashProfileSource<'fbb>,
+  fields: AnrReportFields<'fbb>,
   is_file_size_optimization_enabled: bool,
 ) -> IResult<MemmapView<'a>, WIPOffset<v_1::Report<'fbb>>, nom::error::Error<MemmapView<'a>>> {
   let (remainder, (subject, (pid, _timestamp), metrics, _attached_count, stacks)) = (
@@ -117,14 +120,7 @@ fn build_anr_from_trace<'a, 'fbb>(
   let description = app_exit_description.or(subject.as_deref());
   Ok((
     remainder,
-    create_anr_report(
-      builder,
-      app_info,
-      device_info,
-      description,
-      crash_profile_source,
-      &stacks,
-    ),
+    create_anr_report(builder, app_info, device_info, description, fields, &stacks),
   ))
 }
 
@@ -133,7 +129,7 @@ fn create_anr_report<'fbb>(
   app_info: &v_1::AppMetricsArgs<'fbb>,
   device_info: &v_1::DeviceMetricsArgs<'fbb>,
   description: Option<&str>,
-  crash_profile_source: CrashProfileSource<'fbb>,
+  fields: AnrReportFields<'fbb>,
   stacks: &Stacks<'fbb>,
 ) -> WIPOffset<v_1::Report<'fbb>> {
   let error_args = v_1::ErrorArgs {
@@ -151,7 +147,8 @@ fn create_anr_report<'fbb>(
     device_metrics: Some(v_1::DeviceMetrics::create(builder, device_info)),
     thread_details: Some(thread_details),
     binary_images: stacks.binary_images,
-    crash_profile_source,
+    sdk: fields.sdk,
+    crash_profile_source: fields.crash_profile_source,
     ..Default::default()
   };
   v_1::Report::create(builder, &args)
@@ -162,14 +159,14 @@ fn build_anr_without_trace<'fbb>(
   app_info: &v_1::AppMetricsArgs<'fbb>,
   device_info: &v_1::DeviceMetricsArgs<'fbb>,
   app_exit_description: Option<&str>,
-  crash_profile_source: CrashProfileSource<'fbb>,
+  fields: AnrReportFields<'fbb>,
 ) -> WIPOffset<v_1::Report<'fbb>> {
   create_anr_report(
     builder,
     app_info,
     device_info,
     app_exit_description,
-    crash_profile_source,
+    fields,
     &Stacks {
       args: v_1::ThreadDetailsArgs {
         count: 0,
