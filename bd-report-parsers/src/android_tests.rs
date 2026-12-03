@@ -327,7 +327,8 @@ macro_rules! assert_parsed_anr_eq {
       &mut device_info,
       Some(anr_trace),
       None,
-      AnrReportFields::default(),
+      None,
+      None,
       true,
     );
     let report = get_table!(Report, builder, offset);
@@ -440,7 +441,8 @@ fn build_anr_to_bytes(filename: &str, description: Option<&str>) -> Vec<u8> {
     &mut device_info,
     Some(anr_trace),
     description,
-    AnrReportFields::default(),
+    None,
+    None,
     true,
   );
   builder.finish(offset, None);
@@ -494,7 +496,8 @@ fn build_anr_without_trace_uses_app_exit_description() {
     &mut device_info,
     None,
     Some(description),
-    AnrReportFields::default(),
+    None,
+    None,
     true,
   );
   builder.finish(offset, None);
@@ -521,7 +524,8 @@ fn build_anr_with_unparsable_trace_uses_app_exit_description() -> anyhow::Result
     &mut device_info,
     Some(MemmapView::new(&mmap)),
     Some(description),
-    AnrReportFields::default(),
+    None,
+    None,
     true,
   );
   builder.finish(offset, None);
@@ -548,10 +552,8 @@ fn anr_reports_preserve_crash_profile_source_with_and_without_traces() {
       &mut DeviceMetricsArgs::default(),
       trace,
       None,
-      AnrReportFields {
-        crash_profile_source: source,
-        ..Default::default()
-      },
+      source,
+      None,
       true,
     );
     builder.finish(offset, None);
@@ -581,10 +583,8 @@ fn anr_reports_carry_sdk_info_with_and_without_traces() {
       &mut DeviceMetricsArgs::default(),
       trace,
       None,
-      AnrReportFields {
-        sdk,
-        ..Default::default()
-      },
+      None,
+      sdk,
       true,
     );
     builder.finish(offset, None);
