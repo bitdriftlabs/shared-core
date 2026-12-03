@@ -328,6 +328,7 @@ macro_rules! assert_parsed_anr_eq {
       Some(anr_trace),
       None,
       None,
+      None,
       true,
     );
     let report = get_table!(Report, builder, offset);
@@ -441,6 +442,7 @@ fn build_anr_to_bytes(filename: &str, description: Option<&str>) -> Vec<u8> {
     Some(anr_trace),
     description,
     None,
+    None,
     true,
   );
   builder.finish(offset, None);
@@ -495,6 +497,7 @@ fn build_anr_without_trace_uses_app_exit_description() {
     None,
     Some(description),
     None,
+    None,
     true,
   );
   builder.finish(offset, None);
@@ -521,6 +524,7 @@ fn build_anr_with_unparsable_trace_uses_app_exit_description() -> anyhow::Result
     &mut device_info,
     Some(MemmapView::new(&mmap)),
     Some(description),
+    None,
     None,
     true,
   );
@@ -549,6 +553,7 @@ fn anr_reports_preserve_crash_profile_source_with_and_without_traces() {
       trace,
       None,
       source,
+      None,
       true,
     );
     builder.finish(offset, None);
@@ -558,5 +563,35 @@ fn anr_reports_preserve_crash_profile_source_with_and_without_traces() {
       report.crash_profile_source().unwrap().bytes(),
       b"source facts"
     );
+  }
+}
+
+#[test]
+fn anr_reports_carry_sdk_info_with_and_without_traces() {
+  let file = open_fixture("anr1.txt");
+  let mmap = unsafe { memmap2::Mmap::map(&file).unwrap() };
+  for trace in [None, Some(MemmapView::new(&mmap))] {
+    let mut builder = FlatBufferBuilder::new();
+    let sdk_args = v_1::SDKInfoArgs {
+      id: Some(builder.create_string("io.bitdrift.capture-android")),
+      version: Some(builder.create_string("1.2.3")),
+    };
+    let sdk = Some(v_1::SDKInfo::create(&mut builder, &sdk_args));
+    let offset = build_anr_from_app_exit(
+      &mut builder,
+      &mut AppMetricsArgs::default(),
+      &mut DeviceMetricsArgs::default(),
+      trace,
+      None,
+      None,
+      sdk,
+      true,
+    );
+    builder.finish(offset, None);
+
+    let report = flatbuffers::root::<Report<'_>>(builder.finished_data()).unwrap();
+    let sdk = report.sdk().unwrap();
+    assert_eq!(sdk.id(), Some("io.bitdrift.capture-android"));
+    assert_eq!(sdk.version(), Some("1.2.3"));
   }
 }

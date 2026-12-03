@@ -56,6 +56,7 @@ pub type CrashProfileSource<'fbb> = Option<WIPOffset<Vector<'fbb, u8>>>;
 
 const MAIN_THREAD: &str = "main";
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_anr_from_app_exit<'fbb>(
   builder: &mut FlatBufferBuilder<'fbb>,
   app_info: &mut v_1::AppMetricsArgs<'fbb>,
@@ -63,6 +64,7 @@ pub fn build_anr_from_app_exit<'fbb>(
   anr_trace: Option<MemmapView<'_>>,
   app_exit_description: Option<&str>,
   crash_profile_source: CrashProfileSource<'fbb>,
+  sdk: Option<WIPOffset<v_1::SDKInfo<'fbb>>>,
   is_file_size_optimization_enabled: bool,
 ) -> WIPOffset<v_1::Report<'fbb>> {
   device_info.platform = v_1::Platform::Android;
@@ -74,6 +76,7 @@ pub fn build_anr_from_app_exit<'fbb>(
       anr_trace,
       app_exit_description,
       crash_profile_source,
+      sdk,
       is_file_size_optimization_enabled,
     )
   {
@@ -86,9 +89,11 @@ pub fn build_anr_from_app_exit<'fbb>(
     device_info,
     app_exit_description,
     crash_profile_source,
+    sdk,
   )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_anr_from_trace<'a, 'fbb>(
   builder: &mut FlatBufferBuilder<'fbb>,
   app_info: &mut v_1::AppMetricsArgs<'fbb>,
@@ -96,6 +101,7 @@ fn build_anr_from_trace<'a, 'fbb>(
   anr_trace: MemmapView<'a>,
   app_exit_description: Option<&str>,
   crash_profile_source: CrashProfileSource<'fbb>,
+  sdk: Option<WIPOffset<v_1::SDKInfo<'fbb>>>,
   is_file_size_optimization_enabled: bool,
 ) -> IResult<MemmapView<'a>, WIPOffset<v_1::Report<'fbb>>, nom::error::Error<MemmapView<'a>>> {
   let (remainder, (subject, (pid, _timestamp), metrics, _attached_count, stacks)) = (
@@ -123,6 +129,7 @@ fn build_anr_from_trace<'a, 'fbb>(
       device_info,
       description,
       crash_profile_source,
+      sdk,
       &stacks,
     ),
   ))
@@ -134,6 +141,7 @@ fn create_anr_report<'fbb>(
   device_info: &v_1::DeviceMetricsArgs<'fbb>,
   description: Option<&str>,
   crash_profile_source: CrashProfileSource<'fbb>,
+  sdk: Option<WIPOffset<v_1::SDKInfo<'fbb>>>,
   stacks: &Stacks<'fbb>,
 ) -> WIPOffset<v_1::Report<'fbb>> {
   let error_args = v_1::ErrorArgs {
@@ -152,6 +160,7 @@ fn create_anr_report<'fbb>(
     thread_details: Some(thread_details),
     binary_images: stacks.binary_images,
     crash_profile_source,
+    sdk,
     ..Default::default()
   };
   v_1::Report::create(builder, &args)
@@ -163,6 +172,7 @@ fn build_anr_without_trace<'fbb>(
   device_info: &v_1::DeviceMetricsArgs<'fbb>,
   app_exit_description: Option<&str>,
   crash_profile_source: CrashProfileSource<'fbb>,
+  sdk: Option<WIPOffset<v_1::SDKInfo<'fbb>>>,
 ) -> WIPOffset<v_1::Report<'fbb>> {
   create_anr_report(
     builder,
@@ -170,6 +180,7 @@ fn build_anr_without_trace<'fbb>(
     device_info,
     app_exit_description,
     crash_profile_source,
+    sdk,
     &Stacks {
       args: v_1::ThreadDetailsArgs {
         count: 0,
