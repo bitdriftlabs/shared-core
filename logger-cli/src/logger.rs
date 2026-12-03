@@ -21,13 +21,14 @@ use crate::synthetic_artifact::{
 };
 use crate::types::{Platform, RuntimeValueType};
 use bd_log_primitives::LogFields;
+pub use bd_logger::InitialLabels;
 use bd_logger::{Block, CaptureSession, CommandRegistration, InitParams, Logger, MetadataProvider};
 use bd_proto::protos::logging::payload::LogType as ProtoLogType;
 use bd_proto::protos::workflow::workflow_command::WellKnownCommandType;
 use bd_session::{Strategy, StrategyWithWorker, configuration};
 use bd_time::TimeProvider;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -190,6 +191,11 @@ impl LoggerHolder {
   pub fn set_entity_id(&self, entity_id: &str) {
     let handle = { self.logger.lock().new_logger_handle() };
     handle.register_opaque_entity_id(Some(entity_id));
+  }
+
+  pub fn replace_labels(&self, labels: BTreeMap<String, String>) -> anyhow::Result<()> {
+    let handle = { self.logger.lock().new_logger_handle() };
+    handle.replace_labels(labels)
   }
 
   #[must_use]
@@ -355,6 +361,7 @@ pub struct LoggerArgs {
   pub model: String,
   pub os_version: Option<String>,
   pub entity_id: Option<String>,
+  pub initial_labels: InitialLabels,
   pub session_strategy: SessionStrategyConfig,
   pub attachment_fixture_directory: Option<PathBuf>,
 }
@@ -443,6 +450,7 @@ pub async fn make_logger(sdk_directory: &Path, args: &LoggerArgs) -> anyhow::Res
     static_metadata,
     start_in_sleep_mode: false,
   })
+  .with_initial_labels(args.initial_labels.clone())
   .with_command(CommandRegistration::Registered(
     COMMAND_NAME.to_string(),
     Arc::new(FakePerfettoCommand),

@@ -124,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
       }
     },
     Command::Start(ref cmd) => {
+      let logger_args = cmd.clone().try_into()?;
       let sdk_directory = resolve_sdk_directory(&args)?;
       if cmd.clean_data_dir {
         reset_sdk_directory(&sdk_directory)?;
@@ -135,7 +136,7 @@ async fn main() -> anyhow::Result<()> {
 
       let port = args.port;
       eprintln!("starting server on :{port}");
-      logger_cli::service::start(&sdk_directory, &cmd.clone().into(), port).await?;
+      logger_cli::service::start(&sdk_directory, &logger_args, port).await?;
     },
     Command::Log(ref cmd) => {
       with_logger(&args, async |logger| {
@@ -224,6 +225,16 @@ async fn main() -> anyhow::Result<()> {
           .set_entity_id(context::current(), cmd.entity_id.clone())
           .await?;
         Ok(())
+      })
+      .await?;
+    },
+    Command::SetLabels(ref cmd) => {
+      let labels = cmd.label_map()?;
+      with_logger(&args, async |logger| {
+        logger
+          .set_labels(context::current(), labels)
+          .await?
+          .map_err(|error| anyhow::anyhow!(error))
       })
       .await?;
     },

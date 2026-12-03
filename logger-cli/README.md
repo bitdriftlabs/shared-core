@@ -58,6 +58,22 @@ options.
 
 The `start` command runs until stopped with `Ctrl-C`.
 
+### Application labels
+
+Use repeatable `--label KEY=VALUE` flags to set application labels before the first connection.
+With no label flags, the SDK restores labels saved in its data directory. Use
+`start --clear-labels` to start explicitly without labels.
+
+```sh
+logger-cli start --label release_channel=beta --label tier=qa
+logger-cli set-labels --label release_channel=production
+logger-cli set-labels --clear
+```
+
+`set-labels` replaces the complete map on the running SDK; it does not add log fields. Its
+success means the SDK accepted the update, not that ingest has applied it. Pass the same
+`--port` to each command if you are running multiple loggers.
+
 To exercise mux over WebSocket instead of the default gRPC transport:
 
 ```bash

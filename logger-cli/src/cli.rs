@@ -7,11 +7,11 @@
 
 use clap::{ArgAction, Args, Parser, Subcommand};
 use logger_cli::issue_report::IssueKind;
-use logger_cli::logger::{LoggerArgs, MuxTransport, SessionStrategyConfig};
+use logger_cli::logger::{InitialLabels, LoggerArgs, MuxTransport, SessionStrategyConfig};
 use logger_cli::synthetic_artifact::SourceKind;
 use logger_cli::synthetic_fixture::{FixtureKind, Pattern};
 use logger_cli::types::{LogLevel, LogType, Platform, RuntimeValueType};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -126,6 +126,9 @@ pub enum Command {
   /// Set the current entity ID
   SetEntityId(SetEntityIdCommand),
 
+  /// Replace the running SDK's application labels.
+  SetLabels(SetLabelsCommand),
+
   /// Set a persistent field included with every subsequent log
   AddField(AddFieldCommand),
 
@@ -142,6 +145,18 @@ pub struct StartCommand {
   /// Entity ID to set before the logger startup flow begins
   #[clap(long)]
   pub entity_id: Option<String>,
+
+  /// Set the initial application label map. Repeat for multiple labels.
+  #[clap(
+    long = "label",
+    value_name = "KEY=VALUE",
+    conflicts_with = "clear_labels"
+  )]
+  labels: Vec<String>,
+
+  /// Start with no application labels instead of restoring saved labels.
+  #[clap(long)]
+  clear_labels: bool,
 
   /// Remove the existing logger data directory before starting
   #[clap(long)]
@@ -192,8 +207,10 @@ pub struct StartCommand {
   pub attachment_fixture_directory: Option<PathBuf>,
 }
 
-impl From<StartCommand> for LoggerArgs {
-  fn from(cmd: StartCommand) -> Self {
+impl TryFrom<StartCommand> for LoggerArgs {
+  type Error = anyhow::Error;
+
+  fn try_from(cmd: StartCommand) -> anyhow::Result<Self> {
     let session_strategy = match cmd.session_strategy {
       SessionStrategy::Fixed => SessionStrategyConfig::Fixed,
       SessionStrategy::ActivityBased => SessionStrategyConfig::ActivityBased {
@@ -201,7 +218,15 @@ impl From<StartCommand> for LoggerArgs {
       },
     };
 
-    Self {
+    let initial_labels = if cmd.clear_labels {
+      InitialLabels::None
+    } else if cmd.labels.is_empty() {
+      InitialLabels::UseExisting
+    } else {
+      InitialLabels::Set(parse_labels(&cmd.labels)?)
+    };
+
+    Ok(Self {
       api_url: if cmd.api_url.contains("://") {
         cmd.api_url
       } else {
@@ -216,9 +241,10 @@ impl From<StartCommand> for LoggerArgs {
       model: cmd.model,
       os_version: cmd.os_version,
       entity_id: cmd.entity_id,
+      initial_labels,
       session_strategy,
       attachment_fixture_directory: cmd.attachment_fixture_directory,
-    }
+    })
   }
 }
 
@@ -405,6 +431,47 @@ pub struct RemoveFieldCommand {
 pub struct SetEntityIdCommand {
   /// Entity ID to associate with subsequent logs
   pub entity_id: String,
+}
+
+#[derive(Args, Debug)]
+pub struct SetLabelsCommand {
+  /// Labels to send as a complete replacement map. Repeat for multiple labels.
+  #[clap(
+    long = "label",
+    value_name = "KEY=VALUE",
+    conflicts_with = "clear",
+    required_unless_present = "clear"
+  )]
+  labels: Vec<String>,
+
+  /// Clear all application labels.
+  #[clap(long)]
+  clear: bool,
+}
+
+impl SetLabelsCommand {
+  pub fn label_map(&self) -> anyhow::Result<BTreeMap<String, String>> {
+    if self.clear {
+      return Ok(BTreeMap::new());
+    }
+    parse_labels(&self.labels)
+  }
+}
+
+// Keep syntax errors value-free: labels are connection metadata, not redacted log fields.
+fn parse_labels(pairs: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
+  let mut labels = BTreeMap::new();
+  for pair in pairs {
+    let (key, value) = pair
+      .split_once('=')
+      .filter(|(key, _)| !key.is_empty())
+      .ok_or_else(|| anyhow::anyhow!("expected --label KEY=VALUE with a nonempty key"))?;
+    anyhow::ensure!(
+      labels.insert(key.to_owned(), value.to_owned()).is_none(),
+      "duplicate application label key"
+    );
+  }
+  Ok(labels)
 }
 
 pub struct FieldPairs<T>(pub Vec<T>);
