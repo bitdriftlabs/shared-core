@@ -7,7 +7,7 @@
 
 use super::{Driver, stop_worker, wait_for_configuration};
 use crate::issue_report::{IssueKind, IssueReport, StackFrame};
-use crate::logger::{LoggerArgs, MuxTransport, SessionStrategyConfig};
+use crate::logger::{InitialLabels, LoggerArgs, MuxTransport, SessionStrategyConfig};
 use crate::types::Platform;
 use bd_client_common::artifact::CLIENT_REPORT_ARTIFACT_TYPE_ID;
 use bd_client_common::file::read_compressed;
@@ -23,6 +23,7 @@ use bd_test_helpers::config_helper::{
 use bd_test_helpers::runtime::{ValueKind, make_update};
 use bd_test_helpers::test_api_server::log_upload::hydrate_logs;
 use bd_test_helpers::test_api_server::{ServerHandle, StreamAction, start_server};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -324,6 +325,43 @@ async fn driver_rejects_reports_and_flags_before_ready() {
   assert!(worker.is_finished());
 }
 
+#[tokio::test]
+async fn logger_labels_are_sent_at_startup_and_replaced_on_reconnect() {
+  let mut server = start_server(false, None);
+  let directory = TempDir::new().unwrap();
+  let mut args = args(server.port);
+  args.initial_labels = InitialLabels::Set(
+    [
+      ("channel".into(), "beta".into()),
+      ("tier".into(), "qa".into()),
+    ]
+    .into(),
+  );
+  let driver = Driver::start(directory.path(), &args).await.unwrap();
+
+  let mut stream = server.next_initialized_stream(false).await.unwrap();
+  let (_, handshake) = server.blocking_next_handshake_request().unwrap();
+  let labels = &handshake.state_update.labels_update.labels;
+  assert_eq!(labels.get("channel").map(String::as_str), Some("beta"));
+  assert_eq!(labels.get("tier").map(String::as_str), Some("qa"));
+
+  for labels in [
+    BTreeMap::from([("channel".to_owned(), "production".to_owned())]),
+    BTreeMap::new(),
+  ] {
+    driver.holder.replace_labels(labels.clone()).unwrap();
+    stream.stream_action(StreamAction::CloseStream).await;
+    stream = server.next_initialized_stream(false).await.unwrap();
+    let (_, handshake) = server.blocking_next_handshake_request().unwrap();
+    assert_eq!(
+      handshake.state_update.labels_update.labels,
+      labels.into_iter().collect()
+    );
+    assert!(handshake.state_update.labels_update.is_some());
+  }
+  driver.stop().await.unwrap();
+}
+
 fn handled_error(name: &str) -> IssueReport {
   IssueReport {
     kind: IssueKind::HandledError,
@@ -402,6 +440,7 @@ fn args(port: u16) -> LoggerArgs {
     model: "test-device".into(),
     os_version: None,
     entity_id: None,
+    initial_labels: InitialLabels::UseExisting,
     session_strategy: SessionStrategyConfig::Fixed,
     attachment_fixture_directory: None,
   }

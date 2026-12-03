@@ -8,7 +8,61 @@
 use super::{Command, Options, SessionStrategy};
 use crate::cli::FakeFeatureFlag;
 use clap::Parser;
-use logger_cli::logger::{MuxTransport, SessionStrategyConfig};
+use logger_cli::logger::{InitialLabels, LoggerArgs, MuxTransport, SessionStrategyConfig};
+
+#[test]
+fn startup_replaces_clears_or_restores_labels() {
+  let parse = |flags: &[&str]| {
+    let options = Options::parse_from(
+      ["logger-cli", "start", "--api-key", "test-key"]
+        .into_iter()
+        .chain(flags.iter().copied()),
+    );
+    let Command::Start(command) = options.command else {
+      panic!("expected start command");
+    };
+    LoggerArgs::try_from(command).map(|args| args.initial_labels)
+  };
+  assert!(matches!(parse(&[]).unwrap(), InitialLabels::UseExisting));
+  assert!(matches!(
+    parse(&["--clear-labels"]).unwrap(),
+    InitialLabels::None
+  ));
+  let InitialLabels::Set(labels) =
+    parse(&["--label", "channel=beta=canary", "--label", "tier="]).unwrap()
+  else {
+    panic!("expected an explicit label map");
+  };
+  assert_eq!(labels["channel"], "beta=canary");
+  assert_eq!(labels["tier"], "");
+  assert!(parse(&["--label", "channel=secret", "--label", "channel=other"]).is_err());
+  let error = parse(&["--label", "private-input"]).unwrap_err();
+  assert!(!error.to_string().contains("private-input"));
+}
+
+#[test]
+fn live_labels_require_a_map_or_an_explicit_clear() {
+  let parse = |flags: &[&str]| {
+    Options::try_parse_from(
+      ["logger-cli", "set-labels"]
+        .into_iter()
+        .chain(flags.iter().copied()),
+    )
+  };
+  assert!(parse(&[]).is_err());
+  assert!(parse(&["--label", "channel=beta", "--clear"]).is_err());
+  for (flags, expected) in [
+    (&["--clear"][..], None),
+    (&["--label", "channel=beta"][..], Some("beta")),
+  ] {
+    let Command::SetLabels(command) = parse(flags).unwrap().command else {
+      panic!("expected set-labels");
+    };
+    let labels = command.label_map().unwrap();
+    assert_eq!(labels.get("channel").map(String::as_str), expected);
+    assert_eq!(labels.len(), usize::from(expected.is_some()));
+  }
+}
 
 #[test]
 fn mux_websocket_is_explicit_opt_in() {
@@ -117,7 +171,7 @@ fn parses_activity_based_session_strategy() {
     panic!("expected start command");
   };
 
-  let logger_args: logger_cli::logger::LoggerArgs = cmd.into();
+  let logger_args: logger_cli::logger::LoggerArgs = cmd.try_into().unwrap();
 
   assert_eq!(
     SessionStrategyConfig::ActivityBased {

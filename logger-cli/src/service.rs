@@ -11,7 +11,7 @@ use crate::types::{LogLevel, LogType, RuntimeValueType};
 use bd_shutdown::real_graceful_shutdown;
 use futures::future;
 use futures::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::process::exit;
@@ -45,6 +45,7 @@ pub trait Remote {
   async fn set_sleep_mode(enabled: bool);
   async fn set_feature_flag(name: String, variant: Option<String>);
   async fn set_entity_id(entity_id: String);
+  async fn set_labels(labels: BTreeMap<String, String>) -> Result<(), String>;
   async fn add_field(key: String, value: String);
   async fn remove_field(key: String);
 }
@@ -326,6 +327,21 @@ impl Remote for Server {
       logger.add_field(key, value);
     }
     future::ready(())
+  }
+
+  fn set_labels(
+    self,
+    _: tarpc::context::Context,
+    labels: BTreeMap<String, String>,
+  ) -> impl Future<Output = Result<(), String>> {
+    let result = current_logger()
+      .ok_or_else(|| "logger is not running".to_string())
+      .and_then(|logger| {
+        logger
+          .replace_labels(labels)
+          .map_err(|error| error.to_string())
+      });
+    future::ready(result)
   }
 
   fn remove_field(self, _: ::tarpc::context::Context, key: String) -> impl Future<Output = ()> {
