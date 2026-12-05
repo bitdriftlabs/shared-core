@@ -11,4 +11,10 @@ doctest = false
 [dependencies]
 axum.workspace              = true
 bd-workspace-hack.workspace = true
+jemalloc_pprof.workspace    = true
+log.workspace               = true
 tikv-jemalloc-ctl.workspace = true
+tokio.workspace             = true
+
+[dev-dependencies]
+flate2.workspace = true
