@@ -80,6 +80,16 @@ async fn heap_profile(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
 }
 
 fn capture_heap_profile() -> Result<Vec<u8>, (StatusCode, &'static str)> {
+  // SAFETY: jemalloc exposes config.prof as a read-only bool, even in builds without profiling.
+  let supports_profiling =
+    unsafe { tikv_jemalloc_ctl::raw::read(b"config.prof\0") }.unwrap_or(false);
+  if !supports_profiling {
+    // PROF_CTL reads opt.prof with unwrap(), but that key exists only in profiling builds.
+    return Err((
+      StatusCode::SERVICE_UNAVAILABLE,
+      "jemalloc was built without profiling support",
+    ));
+  }
   let profiler = PROF_CTL.as_ref().ok_or((
     StatusCode::SERVICE_UNAVAILABLE,
     "jemalloc profiling was not enabled at startup",

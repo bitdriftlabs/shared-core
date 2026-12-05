@@ -15,4 +15,5 @@ rust_library_with_test(
     crate_root = "src/lib.rs",
     edition = "2024",
     deps = all_crate_deps(normal = True),
+    integration_test_deps = all_crate_deps(normal = True, normal_dev = True),
 )

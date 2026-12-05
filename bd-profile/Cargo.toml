@@ -17,4 +17,6 @@ tikv-jemalloc-ctl.workspace = true
 tokio.workspace             = true
 
 [dev-dependencies]
-flate2.workspace = true
+flate2.workspace  = true
+tikv-jemallocator = { workspace = true, features = ["profiling"] }
+tower.workspace   = true
