@@ -46,13 +46,14 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "
 idna = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
 lalrpop-util = { version = "0.22" }
-libc = { version = "0.2" }
+libc = { version = "0.2", features = ["use_std"] }
 libsqlite3-sys = { version = "0.40", default-features = false, features = ["bundled", "pkg-config", "unlock_notify", "vcpkg"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 percent-encoding = { version = "2" }
+prost = { version = "0.14", features = ["no-recursion-limit"] }
 protobuf = { git = "https://github.com/bitdriftlabs/rust-protobuf.git", branch = "patch-stack", features = ["with-bytes"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf", "std", "unicode"] }
@@ -108,13 +109,14 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "
 idna = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
 lalrpop-util = { version = "0.22" }
-libc = { version = "0.2" }
+libc = { version = "0.2", features = ["use_std"] }
 libsqlite3-sys = { version = "0.40", default-features = false, features = ["bundled", "pkg-config", "unlock_notify", "vcpkg"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 percent-encoding = { version = "2" }
+prost = { version = "0.14", features = ["no-recursion-limit"] }
 protobuf = { git = "https://github.com/bitdriftlabs/rust-protobuf.git", branch = "patch-stack", features = ["with-bytes"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf", "std", "unicode"] }

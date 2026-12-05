@@ -28,4 +28,10 @@ platforms = [
 # exact-versions = true
 
 [final-excludes]
-third-party = [{ name = "tokio-rustls" }, { name = "hyper-rustls" }, { name = "rustls" }]
+third-party = [
+  { name = "tokio-rustls" },
+  { name = "hyper-rustls" },
+  { name = "rustls" },
+  # Keep bd-profile's test-only profiling feature out of ordinary Cargo builds.
+  { name = "tikv-jemalloc-sys" },
+]
