@@ -5,11 +5,20 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
+#[cfg(test)]
+#[path = "./profile_test.rs"]
+mod tests;
+
 use axum::Router;
-use axum::extract::Query;
-use axum::routing::post;
+use axum::extract::{ConnectInfo, Query};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use jemalloc_pprof::PROF_CTL;
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::net::SocketAddr;
+use tokio::task::spawn_blocking;
 
 fn result_to_string(result: tikv_jemalloc_ctl::Result<()>) -> String {
   result.map_or_else(|e| format!("error: {e}"), |()| "OK".to_string())
@@ -37,9 +46,76 @@ async fn profile_dump(Query(mut params): Query<HashMap<String, String>>) -> Stri
   }
 }
 
+// Port-forward connects from loopback. Use the socket peer rather than forwarded client headers.
+async fn heap_profile(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+  if !peer.ip().to_canonical().is_loopback() {
+    return StatusCode::FORBIDDEN.into_response();
+  }
+
+  let profile = match spawn_blocking(capture_heap_profile).await {
+    Ok(Ok(profile)) => profile,
+    Ok(Err(error)) => return error.into_response(),
+    Err(error) => {
+      log::warn!("jemalloc heap profile task failed: {error}");
+      return (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "heap profile capture failed",
+      )
+        .into_response();
+    },
+  };
+
+  (
+    [
+      (header::CONTENT_TYPE, "application/octet-stream"),
+      (
+        header::CONTENT_DISPOSITION,
+        "attachment; filename=\"heap.pb.gz\"",
+      ),
+      (header::CACHE_CONTROL, "no-store"),
+    ],
+    profile,
+  )
+    .into_response()
+}
+
+fn capture_heap_profile() -> Result<Vec<u8>, (StatusCode, &'static str)> {
+  // SAFETY: jemalloc exposes config.prof as a read-only bool, even in builds without profiling.
+  let supports_profiling =
+    unsafe { tikv_jemalloc_ctl::raw::read(b"config.prof\0") }.unwrap_or(false);
+  if !supports_profiling {
+    // PROF_CTL reads opt.prof with unwrap(), but that key exists only in profiling builds.
+    return Err((
+      StatusCode::SERVICE_UNAVAILABLE,
+      "jemalloc was built without profiling support",
+    ));
+  }
+  let profiler = PROF_CTL.as_ref().ok_or((
+    StatusCode::SERVICE_UNAVAILABLE,
+    "jemalloc profiling was not enabled at startup",
+  ))?;
+  // Try the library's capture lock on the blocking worker, without waiting or holding an async
+  // task open across file I/O. Disconnecting does not interrupt or unlock an in-progress capture.
+  let mut profiler = profiler.try_lock().map_err(|_| {
+    (
+      StatusCode::CONFLICT,
+      "a heap profile capture is in progress",
+    )
+  })?;
+  // Only take a snapshot: the existing mallctl controls own sampling and do not reset it.
+  profiler.dump_pprof().map_err(|error| {
+    log::warn!("could not capture jemalloc heap profile: {error:#}");
+    (
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "heap profile capture failed",
+    )
+  })
+}
+
 pub fn new_router() -> Router {
   Router::new()
     .route("/profile_enable", post(profile_enable))
     .route("/profile_disable", post(profile_disable))
     .route("/profile_dump", post(profile_dump))
+    .route("/pprof/heap", get(heap_profile))
 }
