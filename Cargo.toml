@@ -96,7 +96,7 @@ bincode = { version = "=2.0.1", features = ["serde"] }
 bindgen         = "0.73.2"
 bytes           = "1.12.2"
 cbindgen        = "0.29.4"
-cc              = "1.11.3"
+cc              = "1.12.0"
 clap            = { version = "4.6.10", features = ["derive", "env"] }
 cmake           = "0.1.58"
 color-backtrace = "0.7.4"
@@ -108,7 +108,7 @@ dashmap         = "6.2.1"
 # Pinned due to https://github.com/google/flatbuffers/issues/8876
 flatbuffers = { version = "=25.9.23", features = ["serialize"] }
 
-ahash                 = { version = "0.8.14", features = ["serde"] }
+ahash                 = { version = "0.8.15", features = ["serde"] }
 flatc-rust            = "0.2.0"
 flate2                = { version = "1.1.11", default-features = false }
 fs2                   = "0.4.3"
@@ -116,7 +116,7 @@ futures               = "0.3.34"
 futures-core          = "0.3.34"
 futures-util          = "0.3.34"
 h2                    = "0.4.21"
-http                  = "1.5.0"
+http                  = "1.6.0"
 http-body             = "1.1.0"
 http-body-util        = "0.1.5"
 httpdate              = "1.0.3"
@@ -158,7 +158,7 @@ parking_lot        = "0.13.0"
 pretty_assertions  = "1.4.1"
 prometheus         = "0.14.0"
 proptest           = "1.12.0"
-rmcp               = { version = "3.11.0", features = ["transport-io"] }
+rmcp               = { version = "3.12.0", features = ["transport-io"] }
 thread_local       = "1.1.10"
 tracing            = "0.1.44"
 tracing-log        = "0.2.0"
@@ -178,12 +178,12 @@ regex-lite   = "0.1.9"
 regex-syntax = "0.8.12"
 reqwest      = { version = "0.13.5", features = ["deflate", "json"] }
 ripsaw       = { git = "https://github.com/bitdriftlabs/ripsaw.git" }
-rstest       = "0.29.0"
+rstest       = "0.29.1"
 rstest_reuse = "0.7.2"
 serde        = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json   = "1.0.154"
 serde_yaml   = "0.9.34"
-sha2         = "0.11.1"
+sha2         = "0.11.3"
 
 sketches-rust = { git = "https://github.com/mattklein123/sketches-rust.git", branch = "patch-stack3" }
 

@@ -23,7 +23,7 @@ parking_lot.workspace = true
 proptest.workspace    = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-gungraun = { version = "0.20.0", features = ["act"] }
+gungraun = { version = "0.20.1", features = ["act"] }
 
 [[bench]]
 harness = false
