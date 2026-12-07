@@ -79,6 +79,18 @@ async fn heap_profile(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
     .into_response()
 }
 
+//
+// ClearSymbolCache
+//
+
+struct ClearSymbolCache;
+
+impl Drop for ClearSymbolCache {
+  fn drop(&mut self) {
+    backtrace::clear_symbol_cache();
+  }
+}
+
 fn capture_heap_profile() -> Result<Vec<u8>, (StatusCode, &'static str)> {
   // SAFETY: jemalloc exposes config.prof as a read-only bool, even in builds without profiling.
   let supports_profiling =
@@ -102,6 +114,9 @@ fn capture_heap_profile() -> Result<Vec<u8>, (StatusCode, &'static str)> {
       "a heap profile capture is in progress",
     )
   })?;
+  // The profile embeds its symbols. Drop the DWARF cache on the blocking worker, even on failure,
+  // before releasing the capture lock and allowing another dump to start.
+  let _symbol_cache = ClearSymbolCache;
   // Only take a snapshot: the existing mallctl controls own sampling and do not reset it.
   profiler.dump_pprof().map_err(|error| {
     log::warn!("could not capture jemalloc heap profile: {error:#}");

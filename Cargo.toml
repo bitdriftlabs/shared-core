@@ -80,6 +80,7 @@ assert_no_alloc   = "1.1.2"
 async-compression = { version = "0.4.54", features = ["tokio", "zlib"] }
 async-trait       = "0.1.92"
 axum              = { version = "0.8.9", features = ["http2", "macros"] }
+backtrace         = "0.3.77"
 base64            = "0.23.1"
 base64-url        = "4.0.1"
 base64ct          = { version = "1.8.3", features = ["alloc", "std"] }
