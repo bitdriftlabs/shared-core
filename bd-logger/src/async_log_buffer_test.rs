@@ -605,6 +605,71 @@ async fn empty_startup_gate_opening_marks_log_processing_running() {
 }
 
 #[tokio::test]
+async fn queued_configuration_applies_before_later_ingress() {
+  // The API acks a configuration once its update is queued, so a log written after the ack can be
+  // ready in the same poll as the update. Alternate between a configuration whose workflow counts
+  // the log and one without it: each log must be processed with the configuration queued before it.
+  let mut setup = Setup::new();
+  let (config_update_tx, config_update_rx) = mpsc::channel(1);
+  let (mut buffer, sender) = setup.make_test_async_log_buffer_with_startup_replay_eligibility(
+    config_update_rx,
+    StartupReplayEligibility::NoPriorCrash,
+  );
+  buffer.replayer.forward_logs_to_pipeline = true;
+  let state_store = TestStore::new().await;
+  let shutdown_trigger = ComponentShutdownTrigger::default();
+  let handle = tokio::spawn(buffer.run_with_shutdown(
+    state_store.take_inner(),
+    (),
+    shutdown_trigger.make_shutdown(),
+  ));
+  config_update_tx
+    .send(setup.make_config_update(WorkflowsConfiguration::default()))
+    .await
+    .unwrap();
+  wait_for_startup_gate_opened(&setup).await;
+
+  let matched = state("matched");
+  let start = state("start").declare_transition_with_actions(
+    &matched,
+    rule!(message_equals("trigger")),
+    &[make_emit_counter_action(
+      "trigger_matched",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let counting = || {
+    WorkflowsConfiguration::new_with_workflow_configurations(vec![
+      WorkflowBuilder::new("counting", &[&start, &matched]).make_config(),
+    ])
+  };
+  let mut expected_matches = 0;
+  for round in 1 ..= 16 {
+    let workflows = if round % 2 == 1 {
+      expected_matches += 1;
+      counting()
+    } else {
+      WorkflowsConfiguration::default()
+    };
+    // The spawned buffer cannot run until this task awaits, so both are pending at its next poll.
+    config_update_tx
+      .try_send(setup.make_config_update(workflows))
+      .unwrap();
+    sender
+      .try_send_log(normal_log("trigger"), LogAdmission::Current)
+      .unwrap();
+    wait_for_replayed_logs(&setup, round).await;
+    setup
+      .collector
+      .assert_workflow_counter_eq(expected_matches, "trigger_matched", labels! {});
+  }
+
+  shutdown_trigger.shutdown().await;
+  handle.await.unwrap();
+}
+
+#[tokio::test]
 async fn shutdown_before_configuration_does_not_open_the_startup_gate() {
   let mut setup = Setup::new();
   let (_config_update_tx, config_update_rx) = mpsc::channel(1);

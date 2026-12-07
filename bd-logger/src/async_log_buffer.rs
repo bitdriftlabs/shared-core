@@ -1581,6 +1581,22 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
     self
   }
 
+  async fn apply_config_update(
+    mut self,
+    config: ConfigUpdate,
+    state_store: &bd_state::Store,
+  ) -> Self {
+    self = self.update(config, state_store).await;
+    // Publish limits before readiness. EventBuffer reads the current delay watch before opening,
+    // including when the startup deadline elapsed during configuration I/O.
+    self.refresh_event_buffer_limits();
+    self.event_buffer.mark_startup_gate_ready();
+    if let Some(test_hooks) = &self.test_hooks {
+      test_hooks.startup_gate_ready();
+    }
+    self
+  }
+
   pub async fn run(
     self,
     state_store: bd_state::Store,
@@ -1632,14 +1648,7 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
           self.refresh_event_buffer_limits();
         },
         Some(config) = self.config_update_rx.recv() => {
-          self = self.update(config, &state_store).await;
-          // Publish limits before readiness. EventBuffer reads the current delay watch before
-          // opening, including when the startup deadline elapsed during configuration I/O.
-          self.refresh_event_buffer_limits();
-          self.event_buffer.mark_startup_gate_ready();
-          if let Some(test_hooks) = &self.test_hooks {
-            test_hooks.startup_gate_ready();
-          }
+          self = self.apply_config_update(config, &state_store).await;
         },
         Some(ReportProcessingRequest {
            session
@@ -1657,6 +1666,13 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
         event_buffer_entries = self.event_buffer.next_batch(1) => {
           if let Some(opening) = event_buffer_entries.startup_gate_opened {
             self.record_startup_gate_opening(opening);
+          }
+          // The API acks a configuration once its update is queued here, so a log written after
+          // the ack may already be waiting when select! picks this branch. Apply any queued update
+          // first so that every log written after an ack is processed with that configuration.
+          while let Ok(config) = self.config_update_rx.try_recv() {
+            log::debug!("applying queued configuration update before processing ingress");
+            self = self.apply_config_update(config, &state_store).await;
           }
           for entry in event_buffer_entries.entries {
             match entry {
