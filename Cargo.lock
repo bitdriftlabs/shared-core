@@ -1191,6 +1191,7 @@ name = "bd-profile"
 version = "1.0.0"
 dependencies = [
  "axum",
+ "backtrace",
  "bd-workspace-hack",
  "flate2",
  "jemalloc_pprof",

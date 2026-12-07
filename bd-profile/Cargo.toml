@@ -10,6 +10,7 @@ doctest = false
 
 [dependencies]
 axum.workspace              = true
+backtrace.workspace         = true
 bd-workspace-hack.workspace = true
 jemalloc_pprof.workspace    = true
 log.workspace               = true
