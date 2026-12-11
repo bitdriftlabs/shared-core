@@ -10,9 +10,9 @@
 //! # Direct commands
 //! Fresh server configuration admits an invocation through `DeviceCommandState`, which owns
 //! live-SDK deduplication and update tracking. An admitted worker registers its session owner and
-//! emits a span start. Valid requests wait for the backend's Accepted acknowledgement before
-//! invoking a handler or starting a prepared buffer upload. The span
-//! includes those waits and result uploading, but ends when the local terminal outcome is chosen,
+//! emits a span start and invokes the handler without a separate acknowledgement. Only a
+//! prepared buffer dump waits for the backend's Accepted acknowledgement before uploading. The
+//! span includes result uploading, but ends when the local terminal outcome is chosen,
 //! before the final update acknowledgement. Reconnects and configuration replacement do not
 //! restart or cancel admitted execution; cached configuration must not execute commands after
 //! SDK restart.
@@ -73,13 +73,14 @@ use bd_proto::protos::client::api::{
   DeviceCommandUpdate,
   device_command_update,
 };
-use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{Data, LogType};
+use bd_proto::protos::workflow::workflow_command::exts::well_known_command_options;
 use bd_proto::protos::workflow::workflow_command::{
   WellKnownCommandType,
   WorkflowCommandSelector,
   workflow_command_selector,
 };
+use bd_proto_util::command_arguments::resolve_command_arguments;
 use bd_runtime::runtime::device_command::ExecutionTimeoutFlag;
 use bd_runtime::runtime::{ConfigLoader, DurationWatch};
 use bd_time::{TimeDurationExt, TimeProvider};
@@ -98,7 +99,7 @@ use bd_workflows::workflow::{
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use parking_lot::{Mutex, RwLock};
-use protobuf::Message;
+use protobuf::{Enum, EnumFull, Message};
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -112,6 +113,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 const REGISTERED_COMMAND_ARTIFACT_TYPE_ID: &str = "device_command_attachment";
+const DUMP_DEVICE_BUFFER_KEY: &str = "dump_device_buffer";
 const MAX_FAILURE_MESSAGE_BYTES: usize = 4096;
 
 //
@@ -630,6 +632,12 @@ pub enum CommandResult {
     fields: LogFields,
     attachment: Option<CommandAttachment>,
   },
+  /// A successful handler selected a built-in to run before completing this invocation.
+  BuiltinAttachment {
+    fields: LogFields,
+    key: String,
+    arguments: HashMap<String, Data>,
+  },
   Failed {
     error: CommandError,
     /// Application context, separate from the failure message. The server rejects direct results
@@ -843,6 +851,93 @@ impl RegisteredCommandDispatcher {
     self.commands.read().get(&id).cloned()
   }
 
+  async fn resolve_builtin_attachment(
+    &self,
+    result: CommandResult,
+    invocation: CommandInvocation,
+    execution_policy: &CommandExecutionPolicy,
+  ) -> CommandResult {
+    let CommandResult::BuiltinAttachment {
+      fields,
+      key,
+      arguments,
+    } = result
+    else {
+      return result;
+    };
+
+    let resolved = (|| {
+      if key == DUMP_DEVICE_BUFFER_KEY {
+        return Err(CommandError::Other(
+          "Dump Buffer is only supported for direct device commands".into(),
+        ));
+      }
+      let (command_type, metadata) = WellKnownCommandType::VALUES
+        .iter()
+        .find_map(|command| {
+          let metadata =
+            well_known_command_options.get(command.descriptor().proto().options.as_ref()?)?;
+          (metadata.key == key).then_some((*command, metadata))
+        })
+        .ok_or(CommandError::CommandUnknown)?;
+      let command = self
+        .commands
+        .read()
+        .get(&CommandId::Builtin(command_type.value()))
+        .cloned()
+        .ok_or(CommandError::CommandUnknown)?;
+      let arguments = resolve_command_arguments(&metadata.argument_definitions, &key, &arguments)
+        .map_err(|error| CommandError::InvalidArguments(error.to_string()))?;
+      Ok((command, arguments))
+    })();
+    let (command, arguments) = match resolved {
+      Ok(resolved) => resolved,
+      Err(error) => return CommandResult::Failed { error, fields },
+    };
+
+    log::debug!(
+      "command {} selected built-in {key}",
+      invocation.registered_command_id
+    );
+    let result = execution_policy
+      .execute_registered(
+        command.handler,
+        CommandInvocation {
+          registered_command_id: command.key,
+          arguments,
+          ..invocation
+        },
+        command.timeout,
+      )
+      .await;
+    match result {
+      CommandResult::Completed {
+        fields: mut builtin_fields,
+        attachment,
+      } => {
+        builtin_fields.extend(fields);
+        CommandResult::Completed {
+          fields: builtin_fields,
+          attachment,
+        }
+      },
+      CommandResult::Failed {
+        error,
+        fields: mut builtin_fields,
+      } => {
+        builtin_fields.extend(fields);
+        CommandResult::Failed {
+          error,
+          fields: builtin_fields,
+        }
+      },
+      CommandResult::BuiltinAttachment { .. } => CommandResult::Failed {
+        error: CommandError::Other("a built-in cannot return another built-in attachment".into()),
+        fields,
+      },
+    }
+  }
+
   pub fn unregister(&self, registered_command_id: &str) -> bool {
     let removed_handler = self
       .commands
@@ -977,18 +1072,26 @@ impl WorkflowCommandExecutor {
     arguments: HashMap<String, Data>,
     session_id: String,
   ) -> WorkflowCommandOutcome {
+    let invocation = CommandInvocation {
+      command_id: None,
+      registered_command_id: platform_command.key,
+      arguments: HashMap::new(),
+      session_id,
+    };
     let result = self
       .execution_policy
       .execute_registered(
         platform_command.handler,
         CommandInvocation {
-          command_id: None,
-          registered_command_id: platform_command.key,
           arguments,
-          session_id,
+          ..invocation.clone()
         },
         platform_command.timeout,
       )
+      .await;
+    let result = self
+      .command_dispatcher
+      .resolve_builtin_attachment(result, invocation, &self.execution_policy)
       .await;
     // The guard deletes the handler's file when it drops: after the store has taken its copy,
     // or at once if this future is cancelled during admission. The unlink is synchronous, so no
@@ -1083,6 +1186,10 @@ async fn workflow_command_outcome(
       message: Some(error.into_message()),
       fields,
     },
+    CommandResult::BuiltinAttachment { fields, .. } => WorkflowCommandOutcome::Failed {
+      message: Some("unresolved built-in attachment".into()),
+      fields,
+    },
   }
 }
 
@@ -1107,8 +1214,9 @@ async fn execute_device_command(
       platform_command,
       arguments,
       senders,
-      artifact_client,
+      (artifact_client, trigger_upload_tx),
       execution_policy,
+      &command_dispatcher,
     )
     .await;
   }
@@ -1116,7 +1224,24 @@ async fn execute_device_command(
     Some(workflow_command_selector::Command_selector::BuiltinCommand(command)) => {
       match command.type_.enum_value() {
         Ok(WellKnownCommandType::DUMP_DEVICE_BUFFER) if arguments.is_empty() => {
-          execute_buffer_dump_device_command(command_id, senders, trigger_upload_tx).await
+          execute_buffer_dump_device_command(
+            command_id,
+            senders,
+            trigger_upload_tx,
+            LogFields::default(),
+          )
+          .await
+        },
+        Ok(WellKnownCommandType::DUMP_DEVICE_BUFFER) => {
+          send_device_command_update(
+            &senders,
+            failed_device_command_update(
+              &command_id,
+              1,
+              CommandError::InvalidArguments("Dump Buffer does not take arguments".into()),
+            ),
+          )
+          .await
         },
         _ => {
           send_device_command_update(
@@ -1141,13 +1266,19 @@ async fn execute_buffer_dump_device_command(
   command_id: String,
   senders: Arc<DeviceCommandExecution>,
   trigger_upload_tx: Sender<TriggerUpload>,
+  mut fields: LogFields,
 ) -> anyhow::Result<()> {
   let session_id = match &senders.session_id {
     Ok(session_id) => session_id.to_string(),
     Err(error) => {
       send_device_command_update(
         &senders,
-        failed_device_command_update(&command_id, 1, CommandError::Other(error.to_string())),
+        failed_device_command_update_with_fields(
+          &command_id,
+          1,
+          CommandError::Other(error.to_string()),
+          fields,
+        ),
       )
       .await?;
       return Ok(());
@@ -1160,10 +1291,11 @@ async fn execute_buffer_dump_device_command(
   if trigger_upload_tx.send(trigger_upload).await.is_err() {
     send_device_command_update(
       &senders,
-      failed_device_command_update(
+      failed_device_command_update_with_fields(
         &command_id,
         1,
         CommandError::Other("trigger upload manager is unavailable".into()),
+        fields,
       ),
     )
     .await?;
@@ -1173,10 +1305,11 @@ async fn execute_buffer_dump_device_command(
   let Ok(admission) = admission_rx.await else {
     send_device_command_update(
       &senders,
-      failed_device_command_update(
+      failed_device_command_update_with_fields(
         &command_id,
         1,
         CommandError::Other("buffer dump upload could not be prepared".into()),
+        fields,
       ),
     )
     .await?;
@@ -1197,39 +1330,47 @@ async fn execute_buffer_dump_device_command(
     },
   )
   .await?;
-  admission
-    .start_upload_tx
-    .send(())
-    .map_err(|()| anyhow!("buffer dump upload admission was interrupted"))?;
+  if admission.start_upload_tx.send(()).is_err() {
+    return send_device_command_update(
+      &senders,
+      failed_device_command_update_with_fields(
+        &command_id,
+        2,
+        CommandError::Other("buffer dump upload admission was interrupted".into()),
+        fields,
+      ),
+    )
+    .await;
+  }
 
   let update = match completion_rx.await {
     Ok(TriggerUploadCompletion::Completed {
       uploaded_log_count,
       output_truncated,
-    }) => completed_device_command_update(
-      &command_id,
-      output_truncated,
-      Some(DeviceCommandResultContext {
-        fields: HashMap::from([(
-          "uploaded_log_count".to_string(),
-          Data {
-            data_type: Some(Data_type::IntData(uploaded_log_count)),
-            ..Default::default()
-          },
-        )]),
-        ..Default::default()
-      }),
-      log_batches_attachment(admission.total_result_bytes),
-    ),
-    Ok(TriggerUploadCompletion::Failed) => failed_device_command_update(
+    }) => {
+      fields.insert(
+        "uploaded_log_count".into(),
+        DataValue::U64(uploaded_log_count),
+      );
+      completed_device_command_update(
+        &command_id,
+        2,
+        output_truncated,
+        Some(device_command_context(fields)),
+        log_batches_attachment(admission.total_result_bytes),
+      )
+    },
+    Ok(TriggerUploadCompletion::Failed) => failed_device_command_update_with_fields(
       &command_id,
       2,
       CommandError::Other("buffer dump upload failed".into()),
+      fields,
     ),
-    Err(_) => failed_device_command_update(
+    Err(_) => failed_device_command_update_with_fields(
       &command_id,
       2,
       CommandError::Other("buffer dump upload did not complete".into()),
+      fields,
     ),
   };
   send_device_command_update(&senders, update).await
@@ -1240,9 +1381,11 @@ async fn execute_platform_device_command(
   platform_command: PlatformCommand,
   arguments: HashMap<String, Data>,
   senders: Arc<DeviceCommandExecution>,
-  artifact_client: Arc<dyn bd_artifact_upload::Client>,
+  upload_clients: (Arc<dyn bd_artifact_upload::Client>, Sender<TriggerUpload>),
   execution_policy: CommandExecutionPolicy,
+  command_dispatcher: &RegisteredCommandDispatcher,
 ) -> anyhow::Result<()> {
+  let (artifact_client, trigger_upload_tx) = upload_clients;
   let Ok(command_id_uuid) = Uuid::parse_str(&command_id) else {
     send_device_command_update(
       &senders,
@@ -1256,41 +1399,58 @@ async fn execute_platform_device_command(
     return Ok(());
   };
 
-  send_device_command_update(
-    &senders,
-    DeviceCommandUpdate {
-      command_id: command_id.clone(),
-      update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(
-        device_command_update::Accepted::default(),
-      )),
-      ..Default::default()
-    },
-  )
-  .await?;
-
   let session_id = match &senders.session_id {
     Ok(session_id) => session_id.to_string(),
     Err(error) => {
       send_device_command_update(
         &senders,
-        failed_device_command_update(&command_id, 2, CommandError::Other(error.to_string())),
+        failed_device_command_update(&command_id, 1, CommandError::Other(error.to_string())),
       )
       .await?;
       return Ok(());
     },
   };
+  let invocation = CommandInvocation {
+    command_id: Some(command_id_uuid),
+    registered_command_id: platform_command.key,
+    arguments: HashMap::new(),
+    session_id: session_id.clone(),
+  };
   let result = execution_policy
     .execute_registered(
       platform_command.handler,
       CommandInvocation {
-        command_id: Some(command_id_uuid),
-        registered_command_id: platform_command.key,
         arguments,
-        session_id: session_id.clone(),
+        ..invocation.clone()
       },
       platform_command.timeout,
     )
+    .await;
+  let result = match result {
+    CommandResult::BuiltinAttachment {
+      fields,
+      key,
+      arguments,
+    } if key == DUMP_DEVICE_BUFFER_KEY => {
+      if !arguments.is_empty() {
+        return send_device_command_update(
+          &senders,
+          failed_device_command_update_with_fields(
+            &command_id,
+            1,
+            CommandError::InvalidArguments("Dump Buffer does not take arguments".into()),
+            fields,
+          ),
+        )
+        .await;
+      }
+      return execute_buffer_dump_device_command(command_id, senders, trigger_upload_tx, fields)
+        .await;
+    },
+    result => result,
+  };
+  let result = command_dispatcher
+    .resolve_builtin_attachment(result, invocation, &execution_policy)
     .await;
 
   let mut artifact_metadata = None;
@@ -1316,7 +1476,7 @@ async fn execute_platform_device_command(
                 &senders,
                 failed_device_command_update(
                   &command_id,
-                  2,
+                  1,
                   CommandError::Other(error.to_string()),
                 ),
               )
@@ -1328,14 +1488,21 @@ async fn execute_platform_device_command(
       };
       completed_device_command_update(
         &command_id,
+        1,
         false,
         Some(device_command_context(fields)),
         attachment,
       )
     },
     CommandResult::Failed { error, fields } => {
-      failed_device_command_update_with_fields(&command_id, 2, error, fields)
+      failed_device_command_update_with_fields(&command_id, 1, error, fields)
     },
+    CommandResult::BuiltinAttachment { fields, .. } => failed_device_command_update_with_fields(
+      &command_id,
+      1,
+      CommandError::Other("unresolved built-in attachment".into()),
+      fields,
+    ),
   };
   send_device_command_update_with_artifact(&senders, update, artifact_metadata).await
 }
@@ -1383,13 +1550,14 @@ async fn stage_device_command_attachment(
 // validation checks the declaration against durable results; final update delivery is separate.
 fn completed_device_command_update(
   command_id: &str,
+  update_sequence_number: u64,
   output_truncated: bool,
   context: Option<DeviceCommandResultContext>,
   attachment: Attachment,
 ) -> DeviceCommandUpdate {
   DeviceCommandUpdate {
     command_id: command_id.to_string(),
-    update_sequence_number: 2,
+    update_sequence_number,
     update_type: Some(device_command_update::Update_type::Completed(
       device_command_update::Completed {
         output_truncated,

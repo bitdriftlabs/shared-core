@@ -2697,6 +2697,7 @@ async fn dropped_device_command_start_signal_releases_buffer() {
   setup.trigger_upload_tx.send(trigger_upload).await.unwrap();
 
   let admission = admission_rx.await.unwrap();
+  assert!(setup.pending_trigger_uploads().await.is_empty());
   drop(admission.start_upload_tx);
   assert_matches!(
     completion_rx.await,

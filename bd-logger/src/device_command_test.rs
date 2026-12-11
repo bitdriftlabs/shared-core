@@ -512,125 +512,111 @@ async fn direct_registration_uses_processed_session_even_when_strategy_snapshot_
     cancelled.await.unwrap();
     assert!(execution.is_cancelled());
     assert!(!execution.finish(
-      &completed_device_command_update("command", false, None, no_attachment()),
+      &completed_device_command_update("command", 1, false, None, no_attachment()),
       None
     ));
   }
 }
 
 #[tokio::test]
-async fn direct_processed_session_change_cancels_accepted_wait_and_running_handler() {
-  for during_handler in [false, true] {
-    let (directory, _runtime, policy) = command_runtime();
-    let (handler, mut started_rx, dropped_rx) = pending_handler();
-    let registry = RegisteredCommandDispatcher::default();
-    registry
-      .register(CommandRegistration::Registered("pending".into(), handler))
-      .unwrap();
-    let (mut dispatcher, mut updates) = direct_dispatcher(
-      directory.path(),
-      policy,
-      registry,
-      RemoteScreenshotCaptureHandler::new(Arc::new(ScreenshotTarget)),
-      Arc::new(MockClient::new()),
-    );
-    let clock = Arc::new(TestTimeProvider::new(OffsetDateTime::UNIX_EPOCH));
-    dispatcher.time_provider = clock.clone();
-    let logs = command_event_buffer(&mut dispatcher).await;
-    let session_id = dispatcher.session_strategy.session_id().unwrap();
-    let command = DeviceCommandRequest {
-      command_id: Uuid::new_v4().to_string().into(),
-      command_selector: Some(registered_selector()).into(),
-      sdk_instance_id: dispatcher.command_state.sdk_instance_id.clone().into(),
-      expires_at: (OffsetDateTime::now_utc() + Duration::days(1)).into_proto(),
-      ..Default::default()
-    };
-    dispatcher.dispatch_configuration(vec![command.clone()]);
-    let Some(DataUpload::DeviceCommandUpdate(accepted)) = updates.recv().await else {
-      panic!("expected accepted command");
-    };
-    let accepted_waiter = if during_handler {
-      accepted.response_tx.send(()).unwrap();
-      started_rx.recv().await.unwrap();
-      None
-    } else {
-      Some(accepted.response_tx)
-    };
-    clock.advance(Duration::milliseconds(125));
-    dispatcher.session_strategy.start_new_session(None).unwrap();
-    assert!(updates.try_recv().is_err());
-    // A strategy reset alone is not the boundary. The real logger calls this when processing
-    // the first ordinary event from the new session.
+async fn direct_processed_session_change_cancels_running_handler() {
+  let (directory, _runtime, policy) = command_runtime();
+  let (handler, mut started_rx, dropped_rx) = pending_handler();
+  let registry = RegisteredCommandDispatcher::default();
+  registry
+    .register(CommandRegistration::Registered("pending".into(), handler))
+    .unwrap();
+  let (mut dispatcher, mut updates) = direct_dispatcher(
+    directory.path(),
+    policy,
+    registry,
+    RemoteScreenshotCaptureHandler::new(Arc::new(ScreenshotTarget)),
+    Arc::new(MockClient::new()),
+  );
+  let clock = Arc::new(TestTimeProvider::new(OffsetDateTime::UNIX_EPOCH));
+  dispatcher.time_provider = clock.clone();
+  let logs = command_event_buffer(&mut dispatcher).await;
+  let session_id = dispatcher.session_strategy.session_id().unwrap();
+  let command = DeviceCommandRequest {
+    command_id: Uuid::new_v4().to_string().into(),
+    command_selector: Some(registered_selector()).into(),
+    sdk_instance_id: dispatcher.command_state.sdk_instance_id.clone().into(),
+    expires_at: (OffsetDateTime::now_utc() + Duration::days(1)).into_proto(),
+    ..Default::default()
+  };
+  dispatcher.dispatch_configuration(vec![command.clone()]);
+  started_rx.recv().await.unwrap();
+  clock.advance(Duration::milliseconds(125));
+  dispatcher.session_strategy.start_new_session(None).unwrap();
+  assert!(updates.try_recv().is_err());
+  // A strategy reset alone is not the boundary. The real logger calls this when processing
+  // the first ordinary event from the new session.
+  dispatcher
+    .senders
+    .log_sender
+    .device_commands()
+    .update_session(&dispatcher.session_strategy.session_id().unwrap());
+  let terminal = acknowledge_update(&mut updates).await;
+  assert_eq!(terminal.update_sequence_number, 1);
+  assert!(matches!(
+    terminal.update_type,
+    Some(device_command_update::Update_type::Failed(_))
+  ));
+  dropped_rx.await.unwrap();
+  let task = dispatcher
+    .execution_tasks
+    .lock()
+    .as_mut()
+    .unwrap()
+    .pop()
+    .unwrap();
+  task.await.unwrap();
+  dispatcher.dispatch_configuration(vec![command]);
+  assert!(
     dispatcher
-      .senders
-      .log_sender
-      .device_commands()
-      .update_session(&dispatcher.session_strategy.session_id().unwrap());
-    let terminal = acknowledge_update(&mut updates).await;
-    assert_eq!(terminal.update_sequence_number, 2);
-    assert!(matches!(
-      terminal.update_type,
-      Some(device_command_update::Update_type::Failed(_))
-    ));
-    if during_handler {
-      dropped_rx.await.unwrap();
-    }
-    drop(accepted_waiter);
-    let task = dispatcher
       .execution_tasks
       .lock()
-      .as_mut()
+      .as_ref()
       .unwrap()
-      .pop()
-      .unwrap();
-    task.await.unwrap();
-    dispatcher.dispatch_configuration(vec![command]);
-    assert!(
-      dispatcher
-        .execution_tasks
-        .lock()
-        .as_ref()
-        .unwrap()
-        .is_empty()
-    );
-    let entries = logs.next_batch(64).await.entries;
-    assert_eq!(entries.len(), 2);
-    let EventBufferEntry::Ingress(event) = &entries[1] else {
-      panic!("expected cancellation span end");
-    };
-    assert!(matches!(&event.context, EventContext::Command {
-      session_id: owner, cancelled: true, ..
-    } if owner == &session_id));
-    let LoggerIngressPayload::Log(log) = &event.payload else {
-      panic!("expected cancellation span end");
-    };
-    assert_eq!(log.log_level, log_level::ERROR);
+      .is_empty()
+  );
+  let entries = logs.next_batch(64).await.entries;
+  assert_eq!(entries.len(), 2);
+  let EventBufferEntry::Ingress(event) = &entries[1] else {
+    panic!("expected cancellation span end");
+  };
+  assert!(matches!(&event.context, EventContext::Command {
+    session_id: owner, cancelled: true, ..
+  } if owner == &session_id));
+  let LoggerIngressPayload::Log(log) = &event.payload else {
+    panic!("expected cancellation span end");
+  };
+  assert_eq!(log.log_level, log_level::ERROR);
+  assert_eq!(
+    log
+      .fields
+      .get(LOG_FIELD_NAME_COMMAND_DETAILS)
+      .unwrap()
+      .value
+      .as_str(),
+    Some(command_details(Some(&registered_selector())).as_str()),
+  );
+  for (field, expected) in [
+    (LOG_FIELD_NAME_RESULT, SPAN_RESULT_CANCELED),
+    (
+      LOG_FIELD_NAME_COMMAND_CANCELLATION_REASON,
+      "session_changed",
+    ),
+    (
+      LOG_FIELD_NAME_COMMAND_MESSAGE,
+      "Command cancelled: session changed",
+    ),
+    (LOG_FIELD_NAME_DURATION_MS, "125"),
+  ] {
     assert_eq!(
-      log
-        .fields
-        .get(LOG_FIELD_NAME_COMMAND_DETAILS)
-        .unwrap()
-        .value
-        .as_str(),
-      Some(command_details(Some(&registered_selector())).as_str()),
+      log.fields.get(field).unwrap().value.as_str(),
+      Some(expected)
     );
-    for (field, expected) in [
-      (LOG_FIELD_NAME_RESULT, SPAN_RESULT_CANCELED),
-      (
-        LOG_FIELD_NAME_COMMAND_CANCELLATION_REASON,
-        "session_changed",
-      ),
-      (
-        LOG_FIELD_NAME_COMMAND_MESSAGE,
-        "Command cancelled: session changed",
-      ),
-      (LOG_FIELD_NAME_DURATION_MS, "125"),
-    ] {
-      assert_eq!(
-        log.fields.get(field).unwrap().value.as_str(),
-        Some(expected)
-      );
-    }
   }
 }
 
@@ -639,7 +625,6 @@ async fn direct_command_spans_are_correlated_and_not_repeated_by_ack_failures_or
   for scenario in [
     "success",
     "unknown",
-    "accepted_ack_failure",
     "terminal_ack_failure",
     "terminal_ack_session_reset",
   ] {
@@ -675,44 +660,27 @@ async fn direct_command_spans_are_correlated_and_not_repeated_by_ack_failures_or
     let Some(DataUpload::DeviceCommandUpdate(first)) = updates.recv().await else {
       panic!("expected command update");
     };
-    if scenario == "unknown" {
-      assert!(matches!(
+    assert_eq!(first.payload.update_sequence_number, 1);
+    assert_eq!(
+      matches!(
         first.payload.update_type,
-        Some(device_command_update::Update_type::Failed(_))
-      ));
-      first.response_tx.send(()).unwrap();
+        Some(device_command_update::Update_type::Completed(_))
+      ),
+      scenario != "unknown"
+    );
+    clock.advance(Duration::seconds(10));
+    if scenario == "terminal_ack_session_reset" {
+      dispatcher.session_strategy.start_new_session(None).unwrap();
+      dispatcher
+        .senders
+        .log_sender
+        .device_commands()
+        .update_session(&dispatcher.session_strategy.session_id().unwrap());
+    }
+    if scenario == "terminal_ack_failure" {
+      drop(first.response_tx);
     } else {
-      assert!(matches!(
-        first.payload.update_type,
-        Some(device_command_update::Update_type::Accepted(_))
-      ));
-      clock.advance(Duration::milliseconds(125));
-      if scenario == "accepted_ack_failure" {
-        drop(first.response_tx);
-      } else {
-        first.response_tx.send(()).unwrap();
-        let Some(DataUpload::DeviceCommandUpdate(terminal)) = updates.recv().await else {
-          panic!("expected terminal command update");
-        };
-        assert!(matches!(
-          terminal.payload.update_type,
-          Some(device_command_update::Update_type::Completed(_))
-        ));
-        clock.advance(Duration::seconds(10));
-        if scenario == "terminal_ack_session_reset" {
-          dispatcher.session_strategy.start_new_session(None).unwrap();
-          dispatcher
-            .senders
-            .log_sender
-            .device_commands()
-            .update_session(&dispatcher.session_strategy.session_id().unwrap());
-        }
-        if scenario == "terminal_ack_failure" {
-          drop(terminal.response_tx);
-        } else {
-          terminal.response_tx.send(()).unwrap();
-        }
-      }
+      first.response_tx.send(()).unwrap();
     }
     let task = dispatcher
       .execution_tasks
@@ -793,7 +761,7 @@ async fn direct_command_spans_are_correlated_and_not_repeated_by_ack_failures_or
           }
         )
       );
-      let duration_ms = if scenario == "unknown" { "0" } else { "125" };
+      let duration_ms = "0";
       if index == 0 {
         assert!(!log.fields.contains_key(LOG_FIELD_NAME_DURATION_MS));
         assert!(!log.fields.contains_key(LOG_FIELD_NAME_RESULT));
@@ -819,7 +787,7 @@ async fn direct_command_spans_are_correlated_and_not_repeated_by_ack_failures_or
             .value
             .as_str(),
           Some(
-            if matches!(scenario, "unknown" | "accepted_ack_failure") {
+            if scenario == "unknown" {
               SPAN_RESULT_FAILURE
             } else {
               SPAN_RESULT_SUCCESS
@@ -867,7 +835,7 @@ async fn acknowledge_update(updates: &mut mpsc::Receiver<DataUpload>) -> DeviceC
 }
 
 fn assert_timeout_update(update: DeviceCommandUpdate) {
-  assert_eq!(update.update_sequence_number, 2);
+  assert_eq!(update.update_sequence_number, 1);
   let Some(device_command_update::Update_type::Failed(failed)) = update.update_type else {
     panic!("expected a failed command update");
   };
@@ -901,12 +869,6 @@ async fn direct_registered_command_timeout_reports_one_terminal_failure() {
     ..Default::default()
   };
   dispatcher.dispatch_configuration(vec![command.clone()]);
-  let accepted = acknowledge_update(&mut updates).await;
-  assert_eq!(accepted.update_sequence_number, 1);
-  assert!(matches!(
-    accepted.update_type,
-    Some(device_command_update::Update_type::Accepted(_))
-  ));
   started_rx.recv().await.unwrap();
   dispatcher.dispatch_configuration(vec![]);
   dispatcher.dispatch_configuration(vec![command]);
@@ -977,12 +939,6 @@ async fn direct_command_local_deadline_survives_wall_clock_changes_and_updates()
     .command_state
     .deadline(&command.command_id)
     .unwrap();
-  assert_eq!(
-    acknowledge_update(&mut updates)
-      .await
-      .update_sequence_number,
-    1
-  );
   started_rx.recv().await.unwrap();
   clock.set_time(now - Duration::days(365));
   dispatcher.dispatch_configuration(vec![]);
@@ -1081,6 +1037,7 @@ async fn direct_command_local_deadline_bounds_channel_byte_budget_and_ack_wait()
 fn large_command_update(command_id: &str) -> DeviceCommandUpdate {
   completed_device_command_update(
     command_id,
+    1,
     false,
     Some(device_command_context(
       [("result".into(), "x".repeat(3 * 1024 * 1024).into())].into(),
@@ -1200,13 +1157,11 @@ async fn direct_command_admission_resumes_only_after_local_capacity_deadline() {
     mpsc::error::TryRecvError::Empty
   );
   tokio::time::advance(std::time::Duration::from_secs(2)).await;
-  let accepted = acknowledge_update(&mut updates).await;
-  assert_eq!(accepted.command_id, command.command_id.to_string());
+  started_rx.recv().await.unwrap();
   assert_eq!(
     state.deadline(&command.command_id),
     Some(tokio::time::Instant::now() + DEVICE_COMMAND_RETENTION)
   );
-  started_rx.recv().await.unwrap();
   assert_eq!(logs.next_batch(64).await.entries.len(), 1);
   dispatcher.dispatch_configuration(vec![command]);
   assert_eq!(
@@ -1293,7 +1248,6 @@ async fn direct_command_execution_ends_with_original_sdk_dispatcher() {
     expires_at: (OffsetDateTime::now_utc() + Duration::days(1)).into_proto(),
     ..Default::default()
   }]);
-  acknowledge_update(&mut updates).await;
   started_rx.recv().await.unwrap();
   drop(dispatcher);
   dropped_rx.await.unwrap();
@@ -1351,8 +1305,6 @@ async fn direct_screenshot_command_timeout_reports_one_terminal_failure() {
     expires_at: (OffsetDateTime::now_utc() + Duration::days(1)).into_proto(),
     ..Default::default()
   }]);
-  let accepted = acknowledge_update(&mut updates).await;
-  assert_eq!(accepted.update_sequence_number, 1);
   started_rx.recv().await.unwrap();
   tokio::time::advance(Duration::seconds(5).unsigned_abs()).await;
   assert_timeout_update(acknowledge_update(&mut updates).await);
@@ -1467,7 +1419,6 @@ async fn command_execution_timeout_excludes_attachment_upload() {
     expires_at: (OffsetDateTime::now_utc() + Duration::days(1)).into_proto(),
     ..Default::default()
   }]);
-  acknowledge_update(&mut updates).await;
   let (persisted_tx, completion_tx) = upload_started_rx.recv().await.unwrap();
   tokio::time::advance(Duration::seconds(6).unsigned_abs()).await;
   assert_eq!(
@@ -1477,7 +1428,7 @@ async fn command_execution_timeout_excludes_attachment_upload() {
   persisted_tx.send(Ok(2)).unwrap();
   completion_tx.send(Ok(())).unwrap();
   let completed = acknowledge_update(&mut updates).await;
-  assert_eq!(completed.update_sequence_number, 2);
+  assert_eq!(completed.update_sequence_number, 1);
   assert!(matches!(
     completed.update_type,
     Some(device_command_update::Update_type::Completed(_))
@@ -1614,12 +1565,6 @@ async fn direct_stack_sampling_is_passed_through_to_the_platform_handler() {
     stack_sampling_arguments(),
     &dispatcher,
   )]);
-  assert_eq!(
-    acknowledge_update(&mut updates)
-      .await
-      .update_sequence_number,
-    1
-  );
 
   // The attachment goes out under the well-known artifact type, from the handler's file.
   let (path, type_id, content_type) = upload_rx.recv().await.unwrap();
@@ -1630,7 +1575,7 @@ async fn direct_stack_sampling_is_passed_through_to_the_platform_handler() {
     Some("application/vnd.bitdrift.perfetto-trace")
   );
   let completed = acknowledge_update(&mut updates).await;
-  assert_eq!(completed.update_sequence_number, 2);
+  assert_eq!(completed.update_sequence_number, 1);
   assert!(matches!(
     completed.update_type,
     Some(device_command_update::Update_type::Completed(_))
@@ -1645,6 +1590,80 @@ async fn direct_stack_sampling_is_passed_through_to_the_platform_handler() {
   );
   assert_eq!(invocations[0].command_id, Some(command_id));
   assert_eq!(invocations[0].arguments, stack_sampling_arguments());
+}
+
+#[tokio::test]
+async fn deferred_platform_builtin_uses_defaults_and_merges_parent_fields() {
+  let (_directory, _runtime, policy) = command_runtime();
+  let registry = RegisteredCommandDispatcher::default();
+  let handler = RecordingHandler::new(CommandResult::Completed {
+    fields: [
+      ("collision".into(), "built-in".into()),
+      ("builtin".into(), DataValue::Boolean(true)),
+    ]
+    .into(),
+    attachment: None,
+  });
+  register_stack_sampling(&registry, handler.clone());
+  let command_id = Uuid::new_v4();
+  let invocation = CommandInvocation {
+    command_id: Some(command_id),
+    registered_command_id: "wrapper".into(),
+    arguments: HashMap::new(),
+    session_id: "session".into(),
+  };
+  let result = registry
+    .resolve_builtin_attachment(
+      CommandResult::BuiltinAttachment {
+        fields: [("collision".into(), "parent".into())].into(),
+        key: STACK_SAMPLING_COMMAND_KEY.into(),
+        arguments: HashMap::new(),
+      },
+      invocation.clone(),
+      &policy,
+    )
+    .await;
+  let CommandResult::Completed {
+    fields,
+    attachment: None,
+  } = result
+  else {
+    panic!("expected fields-only result: {result:?}");
+  };
+  assert_eq!(
+    fields.get("collision").and_then(DataValue::as_str),
+    Some("parent")
+  );
+  assert_eq!(fields.get("builtin"), Some(&DataValue::Boolean(true)));
+  let invocations = handler.invocations.lock();
+  assert_eq!(invocations[0].command_id, Some(command_id));
+  assert_eq!(invocations[0].session_id, "session");
+  assert_eq!(
+    invocations[0].registered_command_id,
+    STACK_SAMPLING_COMMAND_KEY
+  );
+  assert_eq!(invocations[0].arguments["duration_ms"].sint_data(), 3000);
+  drop(invocations);
+
+  let failure = registry
+    .resolve_builtin_attachment(
+      CommandResult::BuiltinAttachment {
+        fields: LogFields::default(),
+        key: "dump_device_buffer".into(),
+        arguments: HashMap::new(),
+      },
+      CommandInvocation {
+        command_id: None,
+        ..invocation
+      },
+      &policy,
+    )
+    .await;
+  assert_matches::assert_matches!(
+    failure,
+    CommandResult::Failed { error: CommandError::Other(message), .. }
+      if message == "Dump Buffer is only supported for direct device commands"
+  );
 }
 
 #[tokio::test]
@@ -1702,9 +1721,8 @@ async fn direct_stack_sampling_staging_failure_deletes_the_handed_over_file() {
     HashMap::new(),
     &dispatcher,
   )]);
-  acknowledge_update(&mut updates).await;
   let update = acknowledge_update(&mut updates).await;
-  assert_eq!(update.update_sequence_number, 2);
+  assert_eq!(update.update_sequence_number, 1);
   assert_eq!(failed_error(update), "upload queue full");
   assert!(!trace.exists(), "a file the uploader never took is deleted");
 }
@@ -1746,9 +1764,8 @@ async fn direct_stack_sampling_upload_failure_after_persistence_leaves_the_path_
     HashMap::new(),
     &dispatcher,
   )]);
-  acknowledge_update(&mut updates).await;
   let update = acknowledge_update(&mut updates).await;
-  assert_eq!(update.update_sequence_number, 2);
+  assert_eq!(update.update_sequence_number, 1);
   assert_eq!(failed_error(update), "upload rejected");
   // A later capture may reuse the name; the core must not delete what the uploader owns.
   assert!(trace.exists());
@@ -1772,7 +1789,6 @@ async fn direct_stack_sampling_uses_its_own_execution_timeout() {
     HashMap::new(),
     &dispatcher,
   )]);
-  acknowledge_update(&mut updates).await;
   started_rx.recv().await.unwrap();
 
   // The generic five second deadline does not apply to the built-in capture...
@@ -1820,7 +1836,7 @@ async fn cancelling_direct_file_upload_after_persistence_preserves_reused_path()
         .unwrap();
       Ok(Uuid::new_v4())
     });
-  let (dispatcher, mut updates) = direct_dispatcher(
+  let (dispatcher, _updates) = direct_dispatcher(
     directory.path(),
     policy,
     registry,
@@ -1832,7 +1848,6 @@ async fn cancelling_direct_file_upload_after_persistence_preserves_reused_path()
     HashMap::new(),
     &dispatcher,
   )]);
-  acknowledge_update(&mut updates).await;
   let _upload_ack = persisted_rx.await.unwrap();
   let tasks = dispatcher.execution_tasks.lock().take().unwrap();
   for task in tasks {
@@ -2466,6 +2481,7 @@ fn terminal_device_command_updates_produce_outcome_logs() {
   );
   let completed = completed_device_command_update(
     &command_id,
+    1,
     false,
     Some(context),
     artifact_attachment(artifact_id),
@@ -2540,7 +2556,7 @@ fn terminal_device_command_updates_produce_outcome_logs() {
   assert!(!log.fields.contains_key("_command_artifact_size_bytes"));
 
   let completed_without_attachment =
-    completed_device_command_update(&command_id, false, None, no_attachment());
+    completed_device_command_update(&command_id, 1, false, None, no_attachment());
   let log = device_command_outcome_log(&completed_without_attachment, None, &span, now).unwrap();
   assert!(!log.fields.contains_key("_command_artifact_id"));
   assert!(!log.fields.contains_key("_command_artifact_content_type"));

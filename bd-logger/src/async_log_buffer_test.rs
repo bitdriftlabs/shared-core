@@ -3150,10 +3150,6 @@ async fn direct_commands_use_processed_session_boundary_without_rewinding_loggin
       .into(),
       ..Default::default()
     }]);
-    let Some(DataUpload::DeviceCommandUpdate(accepted)) = updates.recv().await else {
-      panic!("expected accepted update");
-    };
-    accepted.response_tx.send(()).unwrap();
     let invocation = started_rx.await.unwrap();
     assert_eq!(invocation.command_id, Some(command_id));
     assert_eq!(invocation.session_id, owner.as_ref());
