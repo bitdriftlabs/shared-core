@@ -13,6 +13,7 @@ rust_binary(
     name = "generate-protos",
     srcs = [
         "src/bin/generate_protos.rs",
+        "src/bin/generate_protos/builtin_command_catalog.rs",
         "src/proto_config.rs",
     ],
     crate_features = ["codegen"],
@@ -24,6 +25,7 @@ rust_binary(
         "FLATC": "$(rootpath @@+http_archive+shared_core_flatbuffers//:flatc)",
     },
     deps = all_crate_deps(normal = True) + [
+        ":bd-proto",
         "@crates//flatc-rust",
         "@crates//protobuf-codegen",
     ],

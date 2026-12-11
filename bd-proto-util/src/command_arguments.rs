@@ -8,10 +8,53 @@
 use anyhow::bail;
 use bd_proto::protos::logging::payload::Data;
 use bd_proto::protos::logging::payload::data::Data_type;
-use bd_proto::protos::workflow::workflow_command::DeviceCommandArgumentDefinition;
 use bd_proto::protos::workflow::workflow_command::device_command_argument_definition::Type;
+use bd_proto::protos::workflow::workflow_command::{
+  DeviceCommandArgumentDefinition,
+  WellKnownCommandType,
+};
+use protobuf::Message;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
+
+#[path = "builtin_command_arguments_generated.rs"]
+#[rustfmt::skip]
+mod builtin_catalog;
+
+#[path = "command_arguments_test.rs"]
+#[cfg(test)]
+mod tests;
+
+struct BuiltinArgument {
+  name: &'static str,
+  type_: Type,
+  optional: bool,
+  default: Option<&'static [u8]>,
+}
+
+/// Returns the argument definitions needed to validate a built-in invocation.
+///
+/// The catalog is generated from the proto so SDKs don't link protobuf reflection.
+#[must_use]
+pub fn builtin_command_arguments(
+  key: &str,
+) -> Option<(WellKnownCommandType, Vec<DeviceCommandArgumentDefinition>)> {
+  let (command, arguments) = builtin_catalog::lookup(key)?;
+  let definitions = arguments
+    .iter()
+    .map(|argument| DeviceCommandArgumentDefinition {
+      name: argument.name.to_owned(),
+      type_: argument.type_.into(),
+      optional: argument.optional,
+      default_value: argument
+        .default
+        .map(|bytes| Data::parse_from_bytes(bytes).expect("generated argument default is valid"))
+        .into(),
+      ..Default::default()
+    })
+    .collect();
+  Some((command, definitions))
+}
 
 pub fn validate_argument_default(
   definition: &DeviceCommandArgumentDefinition,

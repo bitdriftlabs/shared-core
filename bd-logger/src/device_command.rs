@@ -74,13 +74,12 @@ use bd_proto::protos::client::api::{
   device_command_update,
 };
 use bd_proto::protos::logging::payload::{Data, LogType};
-use bd_proto::protos::workflow::workflow_command::exts::well_known_command_options;
 use bd_proto::protos::workflow::workflow_command::{
   WellKnownCommandType,
   WorkflowCommandSelector,
   workflow_command_selector,
 };
-use bd_proto_util::command_arguments::resolve_command_arguments;
+use bd_proto_util::command_arguments::{builtin_command_arguments, resolve_command_arguments};
 use bd_runtime::runtime::device_command::ExecutionTimeoutFlag;
 use bd_runtime::runtime::{ConfigLoader, DurationWatch};
 use bd_time::{TimeDurationExt, TimeProvider};
@@ -99,7 +98,7 @@ use bd_workflows::workflow::{
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use parking_lot::{Mutex, RwLock};
-use protobuf::{Enum, EnumFull, Message};
+use protobuf::{Enum, Message};
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -872,21 +871,15 @@ impl RegisteredCommandDispatcher {
           "Dump Buffer is only supported for direct device commands".into(),
         ));
       }
-      let (command_type, metadata) = WellKnownCommandType::VALUES
-        .iter()
-        .find_map(|command| {
-          let metadata =
-            well_known_command_options.get(command.descriptor().proto().options.as_ref()?)?;
-          (metadata.key == key).then_some((*command, metadata))
-        })
-        .ok_or(CommandError::CommandUnknown)?;
+      let (command_type, definitions) =
+        builtin_command_arguments(&key).ok_or(CommandError::CommandUnknown)?;
       let command = self
         .commands
         .read()
         .get(&CommandId::Builtin(command_type.value()))
         .cloned()
         .ok_or(CommandError::CommandUnknown)?;
-      let arguments = resolve_command_arguments(&metadata.argument_definitions, &key, &arguments)
+      let arguments = resolve_command_arguments(&definitions, &key, &arguments)
         .map_err(|error| CommandError::InvalidArguments(error.to_string()))?;
       Ok((command, arguments))
     })();
