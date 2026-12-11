@@ -12,6 +12,9 @@
 - Run Bazel commands from the monorepo root, where `./bazelw` lives, not from `shared-core/`. Most
   shared-core test targets are `//shared-core/<crate>:test`; read the crate's `BUILD.bazel` before
   guessing a name.
+- Use `just test //shared-core/<crate>` to run tests and build the package's Clippy checks together.
+  Running only the `:test` target does not build its separate Clippy companion. For lint only, use
+  `just clippy //shared-core/<crate>`.
 - Format with `cargo +nightly fmt --all` from `shared-core/`; CI checks the same command.
 - After changing a public signature, find its callers in shared-core and the monorepo with
   `git grep --recurse-submodules` from the monorepo root (plain `git grep` skips `shared-core/`).

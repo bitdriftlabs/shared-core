@@ -1635,15 +1635,16 @@ async fn deferred_platform_builtin_uses_defaults_and_merges_parent_fields() {
     Some("parent")
   );
   assert_eq!(fields.get("builtin"), Some(&DataValue::Boolean(true)));
-  let invocations = handler.invocations.lock();
-  assert_eq!(invocations[0].command_id, Some(command_id));
-  assert_eq!(invocations[0].session_id, "session");
-  assert_eq!(
-    invocations[0].registered_command_id,
-    STACK_SAMPLING_COMMAND_KEY
-  );
-  assert_eq!(invocations[0].arguments["duration_ms"].sint_data(), 3000);
-  drop(invocations);
+  {
+    let invocations = handler.invocations.lock();
+    assert_eq!(invocations[0].command_id, Some(command_id));
+    assert_eq!(invocations[0].session_id, "session");
+    assert_eq!(
+      invocations[0].registered_command_id,
+      STACK_SAMPLING_COMMAND_KEY
+    );
+    assert_eq!(invocations[0].arguments["duration_ms"].sint_data(), 3000);
+  }
 
   let failure = registry
     .resolve_builtin_attachment(
