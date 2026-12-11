@@ -2898,7 +2898,44 @@ fn remote_buffer_upload() {
 
 #[test]
 fn buffer_dump_device_command_uploads_and_reports_terminal_context() {
+  assert_buffer_dump_result(false);
+}
+
+#[test]
+fn custom_device_command_returns_a_buffer_dump_attachment() {
+  assert_buffer_dump_result(true);
+}
+
+fn assert_buffer_dump_result(wrapped: bool) {
   let mut setup = Setup::new();
+  let selector = if wrapped {
+    setup
+      .logger_handle
+      .register_command(CommandRegistration::Registered(
+        "wrapped_dump".into(),
+        Arc::new(TestDeviceCommandHandler {
+          result: Mutex::new(Some(CommandResult::BuiltinAttachment {
+            fields: [("caller".into(), "wrapper".into())].into(),
+            command_type: WellKnownCommandType::DUMP_DEVICE_BUFFER as i32,
+            arguments: HashMap::new(),
+          })),
+        }),
+      ))
+      .unwrap();
+    WorkflowCommandSelector {
+      command_selector: Some(
+        workflow_command_selector::Command_selector::RegisteredCommand(
+          workflow_command_selector::RegisteredCommand {
+            registered_command_id: "wrapped_dump".into(),
+            ..Default::default()
+          },
+        ),
+      ),
+      ..Default::default()
+    }
+  } else {
+    builtin_command_selector(WellKnownCommandType::DUMP_DEVICE_BUFFER).unwrap()
+  };
   let command_id = "a51bce65-a56f-46ac-a1a1-3bcc3a4b6a1e";
   let buffer_config = BufferConfigBuilder {
     name: "default",
@@ -2947,9 +2984,7 @@ fn buffer_dump_device_command_uploads_and_reports_terminal_context() {
               stream_id: command_id.into(),
               device_command: Some(DeviceCommandRequest {
                 command_id: command_id.into(),
-                command_selector: builtin_command_selector(
-                  WellKnownCommandType::DUMP_DEVICE_BUFFER
-                ),
+                command_selector: Some(selector).into(),
                 ..Default::default()
               })
               .into(),
@@ -2999,6 +3034,7 @@ fn buffer_dump_device_command_uploads_and_reports_terminal_context() {
   }) => {
     assert_eq!(received_command_id.as_str(), command_id);
     assert!(!completed.output_truncated);
+    assert_eq!(completed.context.fields.get("caller").map(Data::string_data), wrapped.then_some("wrapper"));
     assert_matches!(
       completed.context.as_ref().and_then(|context| context.fields.get("uploaded_log_count")),
       Some(value) if value.data_type == Some(Data_type::IntData(dumped_count))
@@ -3032,7 +3068,11 @@ fn buffer_dump_device_command_uploads_and_reports_terminal_context() {
     );
     assert_eq!(
       end.field(LOG_FIELD_NAME_COMMAND_DETAILS),
-      r#"{"key":"dump_device_buffer","args":{}}"#,
+      if wrapped {
+        r#"{"key":"wrapped_dump","args":{}}"#
+      } else {
+        r#"{"key":"dump_device_buffer","args":{}}"#
+      },
     );
     lifecycle_logs.extend(remaining);
     assert_command_span_pair(&lifecycle_logs, Some(command_id));
@@ -3485,15 +3525,6 @@ fn screenshot_device_command_stages_correlated_attachment() {
       ))
       .is_none()
   );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      command_id: received_command_id,
-      update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    }) if received_command_id == command_id
-  );
   let artifact = assert_matches!(
     setup.server.blocking_next_artifact_upload(),
     Some(artifact) => {
@@ -3513,7 +3544,7 @@ fn screenshot_device_command_stages_correlated_attachment() {
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
       command_id: received_command_id,
-      update_sequence_number: 2,
+      update_sequence_number: 1,
       update_type: Some(device_command_update::Update_type::Completed(completed)),
       ..
     }) if received_command_id == command_id => {
@@ -3586,15 +3617,6 @@ fn screenshot_device_command_reports_platform_handler_failures() {
       Some(DeviceCommandUpdate {
         command_id: received_command_id,
         update_sequence_number: 1,
-        update_type: Some(device_command_update::Update_type::Accepted(_)),
-        ..
-      }) if received_command_id == command_id
-    );
-    assert_matches!(
-      setup.server.blocking_next_device_command_update(),
-      Some(DeviceCommandUpdate {
-        command_id: received_command_id,
-        update_sequence_number: 2,
         update_type: Some(device_command_update::Update_type::Failed(failed)),
         ..
       }) if received_command_id == command_id => {
@@ -3641,16 +3663,8 @@ fn registered_custom_device_command_completes_without_attachment() {
       ))
       .is_none()
   );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
   assert_matches!(setup.server.blocking_next_device_command_update(), Some(DeviceCommandUpdate {
-    update_sequence_number: 2,
+    update_sequence_number: 1,
     update_type: Some(device_command_update::Update_type::Completed(completed)),
     ..
   }) => {
@@ -3712,14 +3726,6 @@ fn runtime_device_command_handlers_follow_registration_changes() {
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
       update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 2,
       update_type: Some(device_command_update::Update_type::Completed(_)),
       ..
     })
@@ -3745,14 +3751,6 @@ fn runtime_device_command_handlers_follow_registration_changes() {
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
       update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 2,
       update_type: Some(device_command_update::Update_type::Completed(_)),
       ..
     })
@@ -3802,14 +3800,6 @@ fn runtime_device_command_handlers_follow_registration_changes() {
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
       update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 2,
       update_type: Some(device_command_update::Update_type::Completed(_)),
       ..
     })
@@ -3844,14 +3834,6 @@ fn runtime_device_command_keeps_selected_handler_after_unregistration() {
       ))
       .is_none()
   );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
   started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
   assert!(
     setup
@@ -3862,7 +3844,7 @@ fn runtime_device_command_keeps_selected_handler_after_unregistration() {
   assert_matches!(
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
-      update_sequence_number: 2,
+      update_sequence_number: 1,
       update_type: Some(device_command_update::Update_type::Completed(_)),
       ..
     })
@@ -3920,14 +3902,6 @@ fn registered_custom_device_command_delivers_arguments() {
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
       update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 2,
       update_type: Some(device_command_update::Update_type::Completed(_)),
       ..
     })
@@ -3968,14 +3942,6 @@ fn removed_device_command_id_remains_a_live_instance_tombstone() {
       setup.server.blocking_next_device_command_update(),
       Some(DeviceCommandUpdate {
         update_sequence_number: 1,
-        update_type: Some(device_command_update::Update_type::Accepted(_)),
-        ..
-      })
-    );
-    assert_matches!(
-      setup.server.blocking_next_device_command_update(),
-      Some(DeviceCommandUpdate {
-        update_sequence_number: 2,
         update_type: Some(device_command_update::Update_type::Completed(_)),
         ..
       })
@@ -4016,16 +3982,8 @@ fn registered_custom_device_command_reports_failure_context() {
       ))
       .is_none()
   );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
   assert_matches!(setup.server.blocking_next_device_command_update(), Some(DeviceCommandUpdate {
-    update_sequence_number: 2,
+    update_sequence_number: 1,
     update_type: Some(device_command_update::Update_type::Failed(failed)),
     ..
   }) => {
@@ -4068,14 +4026,6 @@ fn registered_custom_device_command_stages_correlated_attachment() {
       ))
       .is_none()
   );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
   let artifact = assert_matches!(
     setup.server.blocking_next_artifact_upload(),
     Some(artifact) => {
@@ -4093,7 +4043,7 @@ fn registered_custom_device_command_stages_correlated_attachment() {
   assert_single_fragment_upload(&mut setup, &artifact, b"custom-command-attachment");
   let artifact_id = artifact.artifact_id;
   assert_matches!(setup.server.blocking_next_device_command_update(), Some(DeviceCommandUpdate {
-    update_sequence_number: 2,
+    update_sequence_number: 1,
     update_type: Some(device_command_update::Update_type::Completed(completed)),
     ..
   }) => {
@@ -4165,14 +4115,6 @@ fn serialized_configuration_dispatches_unknown_builtin_for_direct_and_workflow_c
     setup.server.blocking_next_device_command_update(),
     Some(DeviceCommandUpdate {
       update_sequence_number: 1,
-      update_type: Some(device_command_update::Update_type::Accepted(_)),
-      ..
-    })
-  );
-  assert_matches!(
-    setup.server.blocking_next_device_command_update(),
-    Some(DeviceCommandUpdate {
-      update_sequence_number: 2,
       update_type: Some(device_command_update::Update_type::Completed(_)),
       ..
     })

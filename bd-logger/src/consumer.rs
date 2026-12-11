@@ -503,45 +503,44 @@ impl BufferUploadManager {
       }
     }
 
-    if !eligible_buffer_ids.is_empty() {
-      // Persist the upload before any background worker can complete. That gives restart recovery
-      // a durable description of the upload even if the process dies after tasks are spawned but
-      // before any individual buffer batch has been uploaded. If an overlapping request was
-      // filtered by the active-buffer gate above, this durable record only contains the eligible
-      // subset that this process actually admitted.
-      if let Err(error) = self
-        .pending_trigger_uploads
-        .upsert_durably(PersistedTriggerUpload {
-          id: trigger_upload_identity.durable_upload_id.clone(),
-          source: trigger_upload_source,
-          request_trigger_uuid: trigger_upload_identity.request_trigger_uuid.clone(),
-          session_id: session_id.clone(),
-          buffers: eligible_buffer_ids
-            .iter()
-            .cloned()
-            .map(PersistedTriggerUploadBufferProgress::new)
-            .collect(),
-          streaming: trigger_upload_streaming,
-          lifecycle: PersistedTriggerUploadLifecycle::ReadyToUpload,
-        })
-        .await
-      {
-        log::warn!(
-          "failed to persist trigger upload {} before starting workers: {error}",
-          trigger_upload_identity.durable_upload_id,
-        );
-        for buffer_id in &eligible_buffer_ids {
-          self.active_trigger_uploads.remove(buffer_id);
+    let pending_upload = (!eligible_buffer_ids.is_empty()).then(|| PersistedTriggerUpload {
+      id: trigger_upload_identity.durable_upload_id.clone(),
+      source: trigger_upload_source,
+      request_trigger_uuid: trigger_upload_identity.request_trigger_uuid.clone(),
+      session_id: session_id.clone(),
+      buffers: eligible_buffer_ids
+        .iter()
+        .cloned()
+        .map(PersistedTriggerUploadBufferProgress::new)
+        .collect(),
+      streaming: trigger_upload_streaming,
+      lifecycle: PersistedTriggerUploadLifecycle::ReadyToUpload,
+    });
+    let tracked_flush_id = flush_buffer_id_from_trigger_upload_source(&source);
+    // A prepared dump isn't replayable until the server has acknowledged its total.
+    let pending_after_ack = if device_command_admission_tx.is_some() {
+      pending_upload
+    } else {
+      if let Some(upload) = pending_upload {
+        if let Err(error) = self.pending_trigger_uploads.upsert_durably(upload).await {
+          log::warn!(
+            "failed to persist trigger upload {} before starting workers: {error}",
+            trigger_upload_identity.durable_upload_id,
+          );
+          for buffer_id in &eligible_buffer_ids {
+            self.active_trigger_uploads.remove(buffer_id);
+          }
+          if let Some(completion_tx) = completion_tx.take() {
+            let _ignored = completion_tx.send(TriggerUploadCompletion::Failed);
+          }
+          return Ok(());
         }
-        if let Some(completion_tx) = completion_tx.take() {
-          let _ignored = completion_tx.send(TriggerUploadCompletion::Failed);
-        }
-        return Ok(());
+        self
+          .process_local_pending_flush_state
+          .mark_pending(tracked_flush_id.clone());
       }
-      self
-        .process_local_pending_flush_state
-        .mark_pending(flush_buffer_id_from_trigger_upload_source(&source));
-    }
+      None
+    };
 
     let start_device_command_upload_rx = if let Some(device_command_admission_tx) =
       device_command_admission_tx
@@ -610,7 +609,6 @@ impl BufferUploadManager {
     let pending_trigger_uploads = self.pending_trigger_uploads.clone();
     let process_local_pending_flush_state = self.process_local_pending_flush_state.clone();
     let remote_flush_streaming_tx = self.remote_flush_streaming_tx.clone();
-    let tracked_flush_id = flush_buffer_id_from_trigger_upload_source(&source);
     let test_hooks = self.test_hooks.clone();
     let mut shutdown = self.shutdown.clone();
     let logging = self.logging.clone();
@@ -661,6 +659,27 @@ impl BufferUploadManager {
             return;
           },
         }
+      }
+
+      if let Some(upload) = pending_after_ack {
+        if let Err(error) = pending_trigger_uploads.upsert_durably(upload).await {
+          log::warn!(
+            "failed to persist admitted dump {}: {error}",
+            trigger_upload_identity.durable_upload_id,
+          );
+          Self::abandon_detached_trigger_upload(
+            &trigger_upload_identity,
+            &source,
+            &scheduled_buffer_ids,
+            &pending_trigger_uploads,
+            &process_local_pending_flush_state,
+            &trigger_upload_complete_tx,
+            completion_tx.take(),
+          )
+          .await;
+          return;
+        }
+        process_local_pending_flush_state.mark_pending(tracked_flush_id.clone());
       }
 
       let mut buffer_upload_completions = vec![];
