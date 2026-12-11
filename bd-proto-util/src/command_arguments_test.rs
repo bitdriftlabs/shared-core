@@ -5,29 +5,32 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
-use super::{WellKnownCommandType, builtin_command_arguments};
-use bd_proto::protos::workflow::workflow_command::exts::well_known_command_options;
-use protobuf::{Enum, EnumFull};
+use super::{Data, Data_type, DeviceCommandArgumentDefinition, Type, validate_command_arguments};
+use bd_proto::protos::logging::payload::{ArrayData, MapData};
+use std::collections::HashMap;
 
 #[test]
-fn builtin_argument_catalog_matches_proto() {
-  for command in WellKnownCommandType::VALUES {
-    if *command == WellKnownCommandType::TYPE_UNSPECIFIED {
-      continue;
-    }
-    let descriptor = command.descriptor();
-    let options = well_known_command_options
-      .get(descriptor.proto().options.as_ref().unwrap())
-      .unwrap();
-    let (resolved, arguments) = builtin_command_arguments(&options.key).unwrap();
-    assert_eq!(resolved, *command);
-    assert_eq!(arguments.len(), options.argument_definitions.len());
-    for (actual, expected) in arguments.iter().zip(options.argument_definitions) {
-      assert_eq!(actual.name, expected.name);
-      assert_eq!(actual.type_, expected.type_);
-      assert_eq!(actual.optional, expected.optional);
-      assert_eq!(actual.default_value, expected.default_value);
-    }
+fn any_argument_accepts_explicit_composite_values_but_not_composite_defaults() {
+  for data_type in [
+    Data_type::MapData(MapData::default()),
+    Data_type::ArrayData(ArrayData::default()),
+  ] {
+    let value = Data {
+      data_type: Some(data_type),
+      ..Default::default()
+    };
+    let mut definition = DeviceCommandArgumentDefinition {
+      name: "value".into(),
+      type_: Type::ANY.into(),
+      ..Default::default()
+    };
+    let arguments = HashMap::from([("value".into(), value.clone())]);
+    assert!(
+      validate_command_arguments(std::slice::from_ref(&definition), "test", &arguments).is_ok()
+    );
+    definition.default_value = Some(value).into();
+    assert!(
+      validate_command_arguments(&[definition], "test", &HashMap::<String, Data>::new()).is_err()
+    );
   }
-  assert!(builtin_command_arguments("not_a_builtin").is_none());
 }

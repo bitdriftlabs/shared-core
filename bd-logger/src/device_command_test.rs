@@ -66,6 +66,7 @@ use bd_log_primitives::{
 };
 use bd_proto::protos::bdtail::bdtail_config::DeviceCommandRequest;
 use bd_proto::protos::client::api::{DeviceCommandUpdate, device_command_update};
+use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{Data, LogType};
 use bd_proto::protos::workflow::workflow_command::{
   WellKnownCommandType,
@@ -1593,7 +1594,7 @@ async fn direct_stack_sampling_is_passed_through_to_the_platform_handler() {
 }
 
 #[tokio::test]
-async fn deferred_platform_builtin_uses_defaults_and_merges_parent_fields() {
+async fn deferred_platform_builtin_passes_arguments_and_merges_parent_fields() {
   let (_directory, _runtime, policy) = command_runtime();
   let registry = RegisteredCommandDispatcher::default();
   let handler = RecordingHandler::new(CommandResult::Completed {
@@ -1612,12 +1613,28 @@ async fn deferred_platform_builtin_uses_defaults_and_merges_parent_fields() {
     arguments: HashMap::new(),
     session_id: "session".into(),
   };
+  let arguments = [
+    ("duration_ms", 3000),
+    ("frequency_hz", 100),
+    ("buffer_size_kb", 2048),
+  ]
+  .into_iter()
+  .map(|(name, value)| {
+    (
+      name.to_owned(),
+      Data {
+        data_type: Some(Data_type::SintData(value)),
+        ..Default::default()
+      },
+    )
+  })
+  .collect::<HashMap<_, _>>();
   let result = registry
     .resolve_builtin_attachment(
       CommandResult::BuiltinAttachment {
         fields: [("collision".into(), "parent".into())].into(),
-        key: STACK_SAMPLING_COMMAND_KEY.into(),
-        arguments: HashMap::new(),
+        command_type: WellKnownCommandType::STACK_SAMPLING_TRACE as i32,
+        arguments: arguments.clone(),
       },
       invocation.clone(),
       &policy,
@@ -1643,14 +1660,14 @@ async fn deferred_platform_builtin_uses_defaults_and_merges_parent_fields() {
       invocations[0].registered_command_id,
       STACK_SAMPLING_COMMAND_KEY
     );
-    assert_eq!(invocations[0].arguments["duration_ms"].sint_data(), 3000);
+    assert_eq!(invocations[0].arguments, arguments);
   }
 
   let failure = registry
     .resolve_builtin_attachment(
       CommandResult::BuiltinAttachment {
         fields: LogFields::default(),
-        key: "dump_device_buffer".into(),
+        command_type: WellKnownCommandType::DUMP_DEVICE_BUFFER as i32,
         arguments: HashMap::new(),
       },
       CommandInvocation {

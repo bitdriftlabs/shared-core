@@ -79,7 +79,6 @@ use bd_proto::protos::workflow::workflow_command::{
   WorkflowCommandSelector,
   workflow_command_selector,
 };
-use bd_proto_util::command_arguments::{builtin_command_arguments, resolve_command_arguments};
 use bd_runtime::runtime::device_command::ExecutionTimeoutFlag;
 use bd_runtime::runtime::{ConfigLoader, DurationWatch};
 use bd_time::{TimeDurationExt, TimeProvider};
@@ -112,7 +111,6 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 const REGISTERED_COMMAND_ARTIFACT_TYPE_ID: &str = "device_command_attachment";
-const DUMP_DEVICE_BUFFER_KEY: &str = "dump_device_buffer";
 const MAX_FAILURE_MESSAGE_BYTES: usize = 4096;
 
 //
@@ -632,9 +630,10 @@ pub enum CommandResult {
     attachment: Option<CommandAttachment>,
   },
   /// A successful handler selected a built-in to run before completing this invocation.
+  /// The SDK supplies the command's numeric type and already-defaulted arguments.
   BuiltinAttachment {
     fields: LogFields,
-    key: String,
+    command_type: i32,
     arguments: HashMap<String, Data>,
   },
   Failed {
@@ -858,39 +857,37 @@ impl RegisteredCommandDispatcher {
   ) -> CommandResult {
     let CommandResult::BuiltinAttachment {
       fields,
-      key,
+      command_type,
       arguments,
     } = result
     else {
       return result;
     };
 
-    let resolved = (|| {
-      if key == DUMP_DEVICE_BUFFER_KEY {
-        return Err(CommandError::Other(
+    if command_type == WellKnownCommandType::DUMP_DEVICE_BUFFER.value() {
+      return CommandResult::Failed {
+        error: CommandError::Other(
           "Dump Buffer is only supported for direct device commands".into(),
-        ));
-      }
-      let (command_type, definitions) =
-        builtin_command_arguments(&key).ok_or(CommandError::CommandUnknown)?;
-      let command = self
-        .commands
-        .read()
-        .get(&CommandId::Builtin(command_type.value()))
-        .cloned()
-        .ok_or(CommandError::CommandUnknown)?;
-      let arguments = resolve_command_arguments(&definitions, &key, &arguments)
-        .map_err(|error| CommandError::InvalidArguments(error.to_string()))?;
-      Ok((command, arguments))
-    })();
-    let (command, arguments) = match resolved {
-      Ok(resolved) => resolved,
-      Err(error) => return CommandResult::Failed { error, fields },
+        ),
+        fields,
+      };
+    }
+    let command = self
+      .commands
+      .read()
+      .get(&CommandId::Builtin(command_type))
+      .cloned();
+    let Some(command) = command else {
+      return CommandResult::Failed {
+        error: CommandError::CommandUnknown,
+        fields,
+      };
     };
 
     log::debug!(
-      "command {} selected built-in {key}",
-      invocation.registered_command_id
+      "command {} selected built-in {}",
+      invocation.registered_command_id,
+      command.key
     );
     let result = execution_policy
       .execute_registered(
@@ -1422,9 +1419,9 @@ async fn execute_platform_device_command(
   let result = match result {
     CommandResult::BuiltinAttachment {
       fields,
-      key,
+      command_type,
       arguments,
-    } if key == DUMP_DEVICE_BUFFER_KEY => {
+    } if command_type == WellKnownCommandType::DUMP_DEVICE_BUFFER.value() => {
       if !arguments.is_empty() {
         return send_device_command_update(
           &senders,

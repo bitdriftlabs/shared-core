@@ -2916,7 +2916,7 @@ fn assert_buffer_dump_result(wrapped: bool) {
         Arc::new(TestDeviceCommandHandler {
           result: Mutex::new(Some(CommandResult::BuiltinAttachment {
             fields: [("caller".into(), "wrapper".into())].into(),
-            key: "dump_device_buffer".into(),
+            command_type: WellKnownCommandType::DUMP_DEVICE_BUFFER as i32,
             arguments: HashMap::new(),
           })),
         }),

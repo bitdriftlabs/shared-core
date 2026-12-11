@@ -10,9 +10,6 @@ use protobuf_codegen::Customize;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-#[path = "generate_protos/builtin_command_catalog.rs"]
-mod builtin_command_catalog;
-
 #[path = "../proto_config.rs"]
 mod proto_config;
 
@@ -61,7 +58,6 @@ fn generate_protos(configs: Vec<ProtoConfig>) {
     handle_codegen_result(
       codegen
         .customize(customize)
-        .customize_callback(builtin_command_catalog::Generate)
         .includes(config.includes)
         .inputs(config.inputs)
         .out_dir(config.output_dir)

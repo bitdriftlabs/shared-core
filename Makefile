@@ -18,8 +18,7 @@ protos:
 
 .PHONY: check-protos
 check-protos: protos
-	git diff --exit-code -- bd-proto/src/protos bd-proto/src/flatbuffers bd-pgv/src/generated \
-		bd-proto-util/src/builtin_command_arguments_generated.rs
+	git diff --exit-code -- bd-proto/src/protos bd-proto/src/flatbuffers bd-pgv/src/generated
 
 .PHONY: setup
 setup:
