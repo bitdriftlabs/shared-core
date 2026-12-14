@@ -59,18 +59,49 @@ use std::collections::HashMap;
 pub const CONFIGURATION_VERSION: &str = "53";
 
 /// The platform we're currently running as.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum Platform {
   Android,
   Apple,
+  Web,
 }
 
 impl Platform {
+  pub const ALL: [Self; 3] = [Self::Android, Self::Apple, Self::Web];
+
+  #[must_use]
+  pub const fn is_native(self) -> bool {
+    matches!(self, Self::Android | Self::Apple)
+  }
+
   #[must_use]
   pub const fn as_str(self) -> &'static str {
     match self {
       Self::Android => "android",
       Self::Apple => "apple",
+      Self::Web => "web",
+    }
+  }
+
+  /// The platform inferred for older clients that reported only an OS.
+  #[must_use]
+  pub fn from_legacy_os(os: &str) -> Option<Self> {
+    if os.eq_ignore_ascii_case("android") {
+      Some(Self::Android)
+    } else if os.eq_ignore_ascii_case("ios") || os == "apple" {
+      Some(Self::Apple)
+    } else {
+      None
+    }
+  }
+
+  /// Default OS label for platforms with a legacy mobile OS mapping.
+  #[must_use]
+  pub const fn legacy_os(self) -> Option<&'static str> {
+    match self {
+      Self::Android => Some("Android"),
+      Self::Apple => Some("iOS"),
+      Self::Web => None,
     }
   }
 }
