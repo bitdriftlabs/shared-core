@@ -15,15 +15,20 @@ use std::collections::BTreeMap;
 pub const MAX_LABELS: usize = 5;
 pub type Labels = BTreeMap<String, String>;
 
+pub fn validate_key(key: &str) -> anyhow::Result<()> {
+  if key.is_empty() || key.len() > 64 {
+    bail!("label keys must be 1-64 UTF-8 bytes");
+  }
+  Ok(())
+}
+
 pub fn validate(labels: &Labels) -> anyhow::Result<()> {
   if labels.len() > MAX_LABELS {
     bail!("at most {MAX_LABELS} labels are permitted");
   }
   let mut total = 0;
   for (key, value) in labels {
-    if key.is_empty() || key.len() > 64 {
-      bail!("label keys must be 1-64 UTF-8 bytes");
-    }
+    validate_key(key)?;
     if value.len() > 256 {
       bail!("label values cannot exceed 256 UTF-8 bytes");
     }

@@ -462,6 +462,7 @@ impl ProcessingPipeline {
         .filter_map(|id| match id.as_ref() {
           bd_workflows::config::FlushBufferId::WorkflowActionId(workflow) => Some(workflow),
           bd_workflows::config::FlushBufferId::ExplicitSessionCapture(_)
+          | bd_workflows::config::FlushBufferId::RecordGroup(_)
           | bd_workflows::config::FlushBufferId::RemoteCommand(_) => None,
         })
         .map(std::convert::AsRef::as_ref)
@@ -684,6 +685,7 @@ impl ProcessingPipeline {
             .filter_map(|id| match id.as_ref() {
               bd_workflows::config::FlushBufferId::WorkflowActionId(workflow) => Some(workflow),
               bd_workflows::config::FlushBufferId::ExplicitSessionCapture(_)
+              | bd_workflows::config::FlushBufferId::RecordGroup(_)
               | bd_workflows::config::FlushBufferId::RemoteCommand(_) => None,
             })
             .map(std::convert::AsRef::as_ref)
@@ -756,6 +758,10 @@ impl ProcessingPipeline {
             TriggerUploadSource::ExplicitSessionCapture(id.clone())
           },
           FlushBufferId::RemoteCommand(id) => TriggerUploadSource::RemoteCommand(id.clone()),
+          FlushBufferId::RecordGroup(_) => {
+            log::debug!("ignoring Record Group action on the ordinary flush path");
+            return;
+          },
         };
 
         let trigger_upload =

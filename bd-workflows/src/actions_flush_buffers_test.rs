@@ -26,6 +26,7 @@ use bd_stats_common::labels;
 use pretty_assertions::assert_eq;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::time::Duration;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::task::JoinHandle;
 
@@ -635,4 +636,35 @@ async fn negotiator_drop_flow() {
     "test:logs_upload_intent_negotiation_completions_total",
     labels! { "result" => "drop" },
   );
+}
+
+#[tokio::test]
+async fn record_group_requires_a_group_grant_and_does_not_cache_rejection() {
+  let setup = Setup::default();
+  let mut negotiator = setup.make_negotiator(IntentResponse {
+    uuid: "group/action_id".to_string(),
+    decision: IntentDecision::UploadImmediately,
+  });
+
+  for trigger_id in ["first-trigger", "next-trigger"] {
+    let action = PendingFlushBuffersAction {
+      tracing_lease: false,
+      id: FlushBufferId::RecordGroup("group/action_id".to_string()),
+      request_trigger_uuid: Some(trigger_id.to_string()),
+      session_id: "session_id".to_string(),
+      trigger_buffer_ids: TinySet::default(),
+      streaming: None,
+    };
+
+    negotiator.input_tx.send(action.clone()).await.unwrap();
+    let intent = tokio::time::timeout(Duration::from_secs(2), negotiator.intent_rx.recv())
+      .await
+      .expect("a new group trigger must negotiate again")
+      .unwrap();
+    assert_eq!(intent.intent_uuid, trigger_id);
+    assert_matches!(
+      negotiator.output_rx.recv().await.unwrap(),
+      NegotiatorOutput::UploadRejected(rejected) if rejected == action
+    );
+  }
 }

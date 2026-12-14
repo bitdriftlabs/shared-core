@@ -56,7 +56,9 @@ use std::collections::HashMap;
 // Version 51: Added log body extraction for Sankey nodes.
 // Version 52: Added scrub rules, applied to every log before the filters.
 // Version 53: Apple stack sampling built-in command support.
-pub const CONFIGURATION_VERSION: &str = "53";
+// Version 54: Record Group workflow action support.
+pub const CONFIGURATION_VERSION: &str = "54";
+pub const RECORD_GROUP_ACTION_ID_PREFIX: &str = "group/";
 
 /// The platform we're currently running as.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]

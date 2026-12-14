@@ -195,9 +195,11 @@ impl Negotiator {
 
         self.stats.intent_completion_drops_total.inc();
 
-        self
-          .rejected_intent_action_ids
-          .insert(pending_action.id.clone());
+        if !matches!(pending_action.id, FlushBufferId::RecordGroup(_)) {
+          self
+            .rejected_intent_action_ids
+            .insert(pending_action.id.clone());
+        }
 
         if let Err(e) = self
           .output_tx
@@ -258,7 +260,7 @@ impl Negotiator {
         .to_string(),
       intent_uuid: intent_uuid.clone(),
       intent_type: Some(match &action.id {
-        FlushBufferId::WorkflowActionId(action_id) => {
+        FlushBufferId::WorkflowActionId(action_id) | FlushBufferId::RecordGroup(action_id) => {
           Intent_type::WorkflowActionUpload(WorkflowActionUpload {
             workflow_action_ids: vec![action_id.clone()],
             ..Default::default()
@@ -283,7 +285,7 @@ impl Negotiator {
       .perform_intent_negotiation(intent_request.clone())
       .await
     {
-      Ok(true) => {
+      Ok(true) if !matches!(action.id, FlushBufferId::RecordGroup(_)) => {
         log::debug!(
           "intent accepted ({:?}), proceeding with action {:?}",
           intent_request.intent_uuid,
@@ -291,7 +293,9 @@ impl Negotiator {
         );
         Ok(true)
       },
-      Ok(false) => {
+      // Group admission is not implemented yet. A plain approval from any server
+      // must never start an ordinary, untagged flush for this action.
+      Ok(_) => {
         log::debug!(
           "intent rejected ({:?}), dropping action {:?}",
           intent_request.intent_uuid,
@@ -425,18 +429,25 @@ impl Resolver {
     let mut shared_request_trigger_uuid = None;
 
     for action in actions {
-      triggered_flush_buffers_action_ids.insert(match action {
-        Cow::Borrowed(a) => Cow::Borrowed(&a.id),
-        Cow::Owned(ref a) => Cow::Owned(a.id.clone()),
-      });
+      let is_group = matches!(action.id, FlushBufferId::RecordGroup(_));
+      if !is_group {
+        triggered_flush_buffers_action_ids.insert(match action {
+          Cow::Borrowed(a) => Cow::Borrowed(&a.id),
+          Cow::Owned(ref a) => Cow::Owned(a.id.clone()),
+        });
+      }
 
       let Some(action) = PendingFlushBuffersAction::new(
         (*action).clone(),
         session_id.to_string(),
         Some(
-          shared_request_trigger_uuid
-            .get_or_insert_with(TrackedLogUploadIntent::upload_uuid)
-            .clone(),
+          if is_group {
+            TrackedLogUploadIntent::upload_uuid()
+          } else {
+            shared_request_trigger_uuid
+              .get_or_insert_with(TrackedLogUploadIntent::upload_uuid)
+              .clone()
+          },
         ),
         &self.trigger_buffer_ids,
         &self.continuous_buffer_ids,
@@ -451,7 +462,9 @@ impl Resolver {
 
       log::debug!("initialized pending flush buffers action: \"{action:?}\"");
 
-      triggered_flushes_buffer_ids.extend(action.trigger_buffer_ids.iter().cloned());
+      if !is_group {
+        triggered_flushes_buffer_ids.extend(action.trigger_buffer_ids.iter().cloned());
+      }
 
       if pending_actions.iter().any(|a| a.id == action.id) {
         log::debug!("ignoring flush buffers action: \"{action:?}\", already uploading");

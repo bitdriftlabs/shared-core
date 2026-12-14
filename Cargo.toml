@@ -97,7 +97,7 @@ bincode = { version = "=2.0.1", features = ["serde"] }
 bindgen         = "0.73.2"
 bytes           = "1.12.2"
 cbindgen        = "0.29.4"
-cc              = "1.12.0"
+cc              = "1.13.0"
 clap            = { version = "4.6.10", features = ["derive", "env"] }
 cmake           = "0.1.58"
 color-backtrace = "0.7.4"
@@ -109,7 +109,7 @@ dashmap         = "6.2.1"
 # Pinned due to https://github.com/google/flatbuffers/issues/8876
 flatbuffers = { version = "=25.9.23", features = ["serialize"] }
 
-ahash                 = { version = "0.8.15", features = ["serde"] }
+ahash                 = { version = "0.8.16", features = ["serde"] }
 flatc-rust            = "0.2.0"
 flate2                = { version = "1.1.11", default-features = false }
 fs2                   = "0.4.3"
@@ -159,7 +159,7 @@ parking_lot        = "0.13.0"
 pretty_assertions  = "1.4.1"
 prometheus         = "0.14.0"
 proptest           = "1.12.0"
-rmcp               = { version = "3.12.0", features = ["transport-io"] }
+rmcp               = { version = "3.12.1", features = ["transport-io"] }
 thread_local       = "1.1.10"
 tracing            = "0.1.44"
 tracing-log        = "0.2.0"
@@ -182,7 +182,7 @@ ripsaw       = { git = "https://github.com/bitdriftlabs/ripsaw.git" }
 rstest       = "0.29.1"
 rstest_reuse = "0.7.2"
 serde        = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json   = "1.0.154"
+serde_json   = "1.0.157"
 serde_yaml   = "0.9.34"
 sha2         = "0.11.3"
 

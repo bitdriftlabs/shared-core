@@ -221,7 +221,7 @@ impl LoggerHandle {
 
   /// Removes one label with the same readiness and persistence semantics as `replace_labels`.
   pub fn remove_label(&self, key: &str) -> anyhow::Result<()> {
-    labels::validate(&Labels::from([(key.to_string(), String::new())]))?;
+    labels::validate_key(key)?;
     self.labels.update(|next| {
       next.remove(key);
     })

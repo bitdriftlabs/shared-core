@@ -837,6 +837,16 @@ impl Action {
           streaming,
         }))
       },
+      Action_type::ActionRecordGroup(action) => {
+        if action.action_id.is_empty() {
+          bail!("invalid Record Group action configuration: missing action ID");
+        }
+        Ok(Self::FlushBuffers(ActionFlushBuffers {
+          id: FlushBufferId::RecordGroup(action.action_id),
+          buffer_ids: action.buffer_ids.into_iter().collect(),
+          streaming: None,
+        }))
+      },
       Action_type::ActionEmitMetric(metric) => Ok(Self::EmitMetric(ActionEmitMetric::new(metric)?)),
       Action_type::ActionEmitSankeyDiagram(diagram) => {
         Ok(Self::EmitSankey(ActionEmitSankey::try_from_proto(diagram)?))
@@ -866,6 +876,9 @@ pub enum FlushBufferId {
   /// commands intentionally mint fresh IDs, so separate commands remain distinct logical flushes.
   #[field(id = 3)]
   RemoteCommand(String),
+  /// A group recording must never start through the ordinary flush approval path.
+  #[field(id = 4)]
+  RecordGroup(String),
 }
 
 impl Default for FlushBufferId {
