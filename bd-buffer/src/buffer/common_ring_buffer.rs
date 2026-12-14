@@ -418,6 +418,7 @@ impl<ExtraLockedData> LockedData<ExtraLockedData> {
     conditions: &Conditions,
     reservation_data: &TempReservationData,
     block: bool,
+    mut on_record_overwritten: impl FnMut(&mut ExtraLockedData),
   ) -> Result<()> {
     while guard.next_read_start().is_some() {
       let next_read_size = match guard.load_next_read_size(Cursor::No) {
@@ -499,6 +500,7 @@ impl<ExtraLockedData> LockedData<ExtraLockedData> {
         guard.advance_next_read(next_read_actual_size, Cursor::No)?;
         let on_record_retired_cb = guard.on_record_retired_cb;
         on_record_retired_cb(&mut guard.extra_locked_data, next_read_size)?;
+        on_record_overwritten(&mut guard.extra_locked_data);
 
         if record_end <= guard.memory().len() {
           guard.emit_evicted_record(&guard.const_memory()[record_start .. record_end]);

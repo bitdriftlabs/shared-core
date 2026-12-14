@@ -1444,6 +1444,10 @@ impl ServerHandle {
     Self::blocking_next_request_with_timeout(&mut self.debug_data_rx)
   }
 
+  pub async fn next_device_command_update(&mut self) -> Option<DeviceCommandUpdate> {
+    Self::next_request_with_timeout(&mut self.device_command_update_rx).await
+  }
+
   pub fn blocking_next_device_command_update(&mut self) -> Option<DeviceCommandUpdate> {
     Self::blocking_next_request_with_timeout(&mut self.device_command_update_rx)
   }

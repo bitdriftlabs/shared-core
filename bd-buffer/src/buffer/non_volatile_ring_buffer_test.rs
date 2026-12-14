@@ -198,6 +198,79 @@ fn unread_counters_retire_overwritten_records() {
   drop(locked_consumer);
 }
 
+#[test]
+fn overwrite_snapshot_counts_evictions_but_not_reads() {
+  let mut helper = Helper::new(56, AllowOverwrite::Yes, Cursor::No);
+  for _ in 0 .. 4 {
+    helper.helper().reserve_and_commit("aaaaaa");
+  }
+  let initial = helper.buffer().overwrite_snapshot();
+  assert_eq!(initial.overwritten, Some(0));
+  assert!(!initial.reopened);
+
+  helper.helper().read_and_verify("aaaaaa");
+  assert_eq!(helper.buffer().overwrite_snapshot(), initial);
+  // The larger record wraps, using the already-consumed slot and evicting two records.
+  helper
+    .helper()
+    .reserve_and_commit("123456789012345678901234567890");
+  assert_eq!(helper.buffer().overwrite_snapshot().overwritten, Some(2));
+
+  helper.reopen();
+  let reopened = helper.buffer().overwrite_snapshot();
+  assert!(reopened.reopened);
+  assert_eq!(reopened.overwritten, Some(0));
+}
+
+// Run optimized with `./bazelw test -c opt --test_arg=--run-ignored --test_arg=only
+// --test_arg=--no-capture --test_arg=-E --test_arg='test(benchmark_disk_ring_writes)'
+// //shared-core/bd-buffer:test`. Compare repeated runs on the same host.
+#[test]
+#[ignore = "manual performance benchmark"]
+fn benchmark_disk_ring_writes() {
+  const WRITES: usize = 50_000;
+  for (name, capacity, allow_overwrite, prefill) in [
+    (
+      "non-evicting trigger",
+      4_000_000,
+      AllowOverwrite::Yes,
+      false,
+    ),
+    ("full trigger", 8192, AllowOverwrite::Yes, true),
+    (
+      "non-evicting continuous",
+      4_000_000,
+      AllowOverwrite::Block,
+      false,
+    ),
+  ] {
+    let mut helper = Helper::new(capacity, allow_overwrite, Cursor::No);
+    let mut samples = Vec::with_capacity(WRITES);
+    let small = "x".repeat(48);
+    let large = "x".repeat(512);
+    let producer = helper.helper().producer();
+    if prefill {
+      for _ in 0 .. 200 {
+        reserve_and_commit(producer, &small);
+      }
+    }
+    let start = std::time::Instant::now();
+    for i in 0 .. WRITES {
+      let before = std::time::Instant::now();
+      reserve_and_commit(producer, if i % 64 == 0 { &large } else { &small });
+      samples.push(before.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed();
+    samples.sort_unstable();
+    eprintln!(
+      "{name}: {:.0} writes/s, p95 {} ns, p99 {} ns",
+      50_000. / elapsed.as_secs_f64(),
+      samples[WRITES * 95 / 100],
+      samples[WRITES * 99 / 100],
+    );
+  }
+}
+
 // Verify that a correct-length existing file is physically allocated before it is memory mapped.
 #[test]
 fn preallocates_existing_file() {

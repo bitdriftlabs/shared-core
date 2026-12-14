@@ -46,6 +46,17 @@ pub enum LoggerControl {
   },
   SetEntityId(Option<String>),
   FlushState(#[approximate_size(skip)] Option<bd_completion::Sender<()>>),
+  InspectBufferRouting {
+    #[approximate_size(skip)]
+    reply: tokio::sync::oneshot::Sender<BufferRoutingSnapshot>,
+  },
+}
+
+/// A bounded routing sample that expires when the logger replaces its configuration.
+#[derive(Debug)]
+pub struct BufferRoutingSnapshot {
+  pub config: std::sync::Weak<()>,
+  pub trigger_buffer_instances: Vec<u64>,
 }
 
 //

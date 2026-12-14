@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 use std::time::Duration;
 use time::ext::NumericalDuration;
 use tokio::sync::mpsc::{Receiver, Sender};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 #[derive(Clone)]
 #[allow(clippy::struct_field_names)]
@@ -746,6 +746,11 @@ pub trait TestHooks: Send + Sync {
   /// The upload manager released this buffer's active-upload gate. Durable flush completion is
   /// reported separately, since the buffer worker and aggregate completion task finish separately.
   fn trigger_buffer_upload_completed(&self, _buffer_id: &str) {}
+
+  /// Optional one-shot gate before an accounting sample, independent of the flush barrier.
+  fn pause_buffer_checkpoint(&self) -> Option<oneshot::Receiver<()>> {
+    None
+  }
 
   fn workflow_attachment_upload_completed(&self, _artifact_id: uuid::Uuid) {}
 

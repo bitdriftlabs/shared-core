@@ -261,6 +261,7 @@ pub use common_ring_buffer::AllowOverwrite;
 pub use non_volatile_ring_buffer::{
   BlockWhenReservingIntoConcurrentRead,
   FileHeader as NonVolatileFileHeader,
+  OverwriteSnapshot,
   PerRecordCrc32Check,
   RingBufferImpl as NonVolatileRingBuffer,
 };

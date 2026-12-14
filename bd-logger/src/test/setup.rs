@@ -51,12 +51,13 @@ use bd_test_helpers::test_api_server::{
 use bd_time::TimeProvider;
 use bd_time::test::TestTicker;
 use bd_workflows::engine::WORKFLOWS_STATE_FILE_NAME;
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver as StdReceiver, Sender as StdSender, channel as std_channel};
 use tempfile::TempDir;
 use time::ext::{NumericalDuration, NumericalStdDuration};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// Wait for a condition to be true, or panic after 5 seconds.
 #[macro_export]
@@ -78,6 +79,8 @@ struct MockSessionReplayTarget;
 // SetupTestHooks
 //
 
+type CheckpointPause = Arc<Mutex<Option<StdSender<oneshot::Sender<()>>>>>;
+
 struct SetupTestHooks {
   startup_gate_ready_tx: StdSender<()>,
   startup_stats_upload_completed_tx: StdSender<()>,
@@ -87,6 +90,7 @@ struct SetupTestHooks {
   startup_replay_gate_opened_tx: StdSender<()>,
   workflow_attachment_upload_completed_tx: StdSender<uuid::Uuid>,
   workflow_event_processed_tx: std::sync::mpsc::SyncSender<()>,
+  checkpoint_pause: CheckpointPause,
 }
 
 impl TestHooks for SetupTestHooks {
@@ -124,6 +128,13 @@ impl TestHooks for SetupTestHooks {
 
   fn workflow_event_processed(&self) {
     let _ignored = self.workflow_event_processed_tx.try_send(());
+  }
+
+  fn pause_buffer_checkpoint(&self) -> Option<oneshot::Receiver<()>> {
+    let notify = self.checkpoint_pause.lock().take()?;
+    let (resume, paused) = oneshot::channel();
+    notify.send(resume).ok()?;
+    Some(paused)
   }
 }
 
@@ -199,6 +210,7 @@ pub struct Setup {
   startup_replay_gate_opened_rx: StdReceiver<()>,
   workflow_attachment_upload_completed_rx: StdReceiver<uuid::Uuid>,
   workflow_event_processed_rx: StdReceiver<()>,
+  checkpoint_pause: CheckpointPause,
 
   _shutdown: ComponentShutdownTrigger,
 
@@ -276,6 +288,7 @@ impl Setup {
       std_channel();
     let (workflow_event_processed_tx, workflow_event_processed_rx) =
       std::sync::mpsc::sync_channel(1);
+    let checkpoint_pause = CheckpointPause::default();
     let session_replay_target = options
       .session_replay_target
       .take()
@@ -316,6 +329,7 @@ impl Setup {
       startup_replay_gate_opened_tx,
       workflow_attachment_upload_completed_tx,
       workflow_event_processed_tx,
+      checkpoint_pause: checkpoint_pause.clone(),
     })));
     for (registered_command_id, handler) in options.command_handlers {
       logger_builder = logger_builder
@@ -350,6 +364,7 @@ impl Setup {
       startup_replay_gate_opened_rx,
       workflow_attachment_upload_completed_rx,
       workflow_event_processed_rx,
+      checkpoint_pause,
       _shutdown: shutdown,
       stats_flush_tx: flush_tick_tx,
       _stats_upload_tx: upload_tick_tx,
@@ -383,15 +398,24 @@ impl Setup {
   }
 
   pub fn wait_for_trigger_buffer_upload_completion(&self, buffer_id: &str) {
-    loop {
+    self.wait_for_trigger_buffer_upload_completions(&[buffer_id]);
+  }
+
+  pub fn wait_for_trigger_buffer_upload_completions(&self, buffer_ids: &[&str]) {
+    let mut remaining = buffer_ids.to_vec();
+    while !remaining.is_empty() {
       let completed_buffer_id = self
         .trigger_buffer_upload_completed_rx
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("timed out waiting for trigger buffer upload gate release");
-      if completed_buffer_id == buffer_id {
-        return;
-      }
+      remaining.retain(|id| *id != completed_buffer_id);
     }
+  }
+
+  pub fn pause_next_buffer_checkpoint(&self) -> StdReceiver<oneshot::Sender<()>> {
+    let (notify, paused) = std_channel();
+    assert!(self.checkpoint_pause.lock().replace(notify).is_none());
+    paused
   }
 
   pub fn wait_for_startup_replay_gate_opening(&self) {

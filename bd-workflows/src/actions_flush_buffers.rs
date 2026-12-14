@@ -493,20 +493,17 @@ impl Resolver {
 
     // Remove streaming actions that should be terminated.
     streaming_actions.retain_mut(|(a, flush_completed)| {
-      let meets_termination_criteria = a.meets_termination_criteria();
-      let session_id_changed = a.session_id != session_id;
-
       log::trace!(
         "streaming buffers action {:?}, streamed logs: {:?} (limit {:?}), \
          meets_termination_criteria: {:?}, session_id_changed: {:?}, flush_completed: {:?}",
         a.id,
         a.logs_count,
         a.max_logs_count,
-        meets_termination_criteria,
-        session_id_changed,
+        a.meets_termination_criteria(),
+        a.session_id != session_id,
         flush_completed
       );
-      if (meets_termination_criteria || session_id_changed) && *flush_completed {
+      if a.should_terminate(session_id, *flush_completed) {
         log::debug!(
           "terminating streaming buffers action {:?}, streamed logs: {:?} (limit {:?})",
           a.id,
@@ -514,12 +511,12 @@ impl Resolver {
           a.max_logs_count
         );
 
-        if meets_termination_criteria {
+        if a.meets_termination_criteria() {
           self
             .stats
             .streaming_action_completion_termination_criterion_met
             .inc();
-        } else if session_id_changed {
+        } else {
           self.stats.streaming_action_completion_session_changes.inc();
         }
 
@@ -1035,6 +1032,19 @@ impl StreamingBuffersAction {
     })
   }
 
+  pub(crate) fn routed_sources(
+    &self,
+    session_id: &str,
+    flush_completed: bool,
+  ) -> impl Iterator<Item = &str> {
+    let active = !self.should_terminate(session_id, flush_completed);
+    self
+      .source_trigger_buffer_ids
+      .iter()
+      .filter(move |_| active)
+      .map(AsRef::as_ref)
+  }
+
   pub(crate) const fn has_tracing_lease(&self) -> bool {
     self.tracing_lease
   }
@@ -1046,6 +1056,11 @@ impl StreamingBuffersAction {
     self.session_id == other.session_id
       && self.source_trigger_buffer_ids == other.source_trigger_buffer_ids
       && self.destination_continuous_buffer_ids == other.destination_continuous_buffer_ids
+  }
+
+  fn should_terminate(&self, session_id: &str, flush_completed: bool) -> bool {
+    // Keep rerouting while the originating flush is pending, even across a session change.
+    flush_completed && (self.meets_termination_criteria() || self.session_id != session_id)
   }
 
   const fn meets_termination_criteria(&self) -> bool {

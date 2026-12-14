@@ -204,6 +204,7 @@ impl LogReplay for LoggerReplay {
 //  * writing it to buffers according to active buffer selector(s).
 pub struct ProcessingPipeline {
   buffer_producers: BufferProducers,
+  routing_config: Arc<()>,
   buffer_selector: BufferSelector,
   pub(crate) workflows_engine: WorkflowsEngine<Counter, Histogram>,
   tail_configs: TailConfigurations,
@@ -283,6 +284,7 @@ impl ProcessingPipeline {
 
     Self {
       buffer_producers: config.buffer_producers,
+      routing_config: Arc::new(()),
       buffer_selector: config.buffer_selector,
       workflows_engine,
       tail_configs: config.tail_configs,
@@ -304,6 +306,7 @@ impl ProcessingPipeline {
   }
 
   pub(crate) fn update(&mut self, config: ConfigUpdate) {
+    self.routing_config = Arc::new(());
     self.buffer_selector = config.buffer_selector;
     self.buffer_producers = config.buffer_producers;
     self.tail_configs = config.tail_configs;
@@ -717,6 +720,28 @@ impl ProcessingPipeline {
       }
     }
     false
+  }
+
+  pub(crate) fn buffer_routing_snapshot(
+    &self,
+    session_id: &str,
+  ) -> bd_event_buffer::BufferRoutingSnapshot {
+    let mut instances = Vec::new();
+    for id in self.workflows_engine.routed_trigger_buffers(session_id) {
+      if let Some(instance) = self.buffer_producers.trigger_buffer_instances.get(id)
+        && !instances.contains(instance)
+      {
+        if instances.len() == crate::buffer_accounting::MAX_SUMMARIES {
+          instances.clear();
+          break;
+        }
+        instances.push(*instance);
+      }
+    }
+    bd_event_buffer::BufferRoutingSnapshot {
+      config: Arc::downgrade(&self.routing_config),
+      trigger_buffer_instances: instances,
+    }
   }
 
   pub(crate) async fn run(&mut self) {

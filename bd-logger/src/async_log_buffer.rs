@@ -220,6 +220,7 @@ pub struct Sender {
   metadata_provider: Arc<dyn MetadataProvider + Send + Sync>,
   session_strategy: Arc<bd_session::Strategy>,
   device_commands: DeviceCommandRegistry,
+  buffer_checkpoint_tx: Option<mpsc::Sender<()>>,
 }
 
 impl Sender {
@@ -234,7 +235,13 @@ impl Sender {
       metadata_provider,
       session_strategy,
       device_commands,
+      buffer_checkpoint_tx: None,
     }
+  }
+
+  pub(crate) fn with_buffer_checkpoint(mut self, tx: mpsc::Sender<()>) -> Self {
+    self.buffer_checkpoint_tx = Some(tx);
+    self
   }
 
   pub(crate) fn device_commands(&self) -> &DeviceCommandRegistry {
@@ -314,7 +321,14 @@ impl Sender {
 
     match self.event_buffer.admit_flush(completion_tx) {
       FlushAdmissionOutcome::SkippedBeforeStartupGateReady => {},
-      FlushAdmissionOutcome::Admission(outcome) => admission_outcome(outcome)?,
+      FlushAdmissionOutcome::Admission(outcome) => {
+        admission_outcome(outcome)?;
+        // Give the checkpoint a head start before suspension, without waiting for the
+        // worker or requiring the buffer flush to finish first.
+        if let Some(tx) = &self.buffer_checkpoint_tx {
+          let _ignored = tx.try_send(());
+        }
+      },
     }
 
     // Wait for the processing to be completed only if passed `blocking` argument is equal to
@@ -1904,6 +1918,17 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
 
         if let Err(e) = result {
           log::debug!("failed to persist entity ID state: {e}");
+        }
+      },
+      LoggerControl::InspectBufferRouting { reply } => {
+        if let LoggingState::Initialized(context) = &self.logging_state
+          && let Ok(session_id) = self.session_strategy.try_current_session_id()
+        {
+          let _ignored = reply.send(
+            context
+              .processing_pipeline
+              .buffer_routing_snapshot(&session_id),
+          );
         }
       },
       LoggerControl::FlushState(completion_tx) => {

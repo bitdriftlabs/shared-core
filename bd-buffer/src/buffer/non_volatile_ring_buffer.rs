@@ -168,6 +168,7 @@ impl RingBufferProducer for ProducerImpl {
       &parent.common_ring_buffer.conditions,
       &temp_reservation_data,
       block,
+      ExtraLockedData::record_overwritten,
     )?;
 
     // We delay all actual state changes to this point (other than moving next read start in the
@@ -674,6 +675,8 @@ struct ExtraLockedData {
   on_total_data_loss_cb: Option<Box<dyn Fn() + Send + Sync>>,
   unread_payload_bytes: SendSyncNonNull<u64>,
   unread_record_count: SendSyncNonNull<u64>,
+  overwritten: Option<u64>,
+  reset_generation: u64,
   crc32: SendSyncNonNull<u32>,
   block_when_reserving_into_concurrent_read: BlockWhenReservingIntoConcurrentRead,
   per_record_crc32_check: PerRecordCrc32Check,
@@ -726,7 +729,13 @@ impl ExtraLockedData {
     Ok(())
   }
 
+  fn record_overwritten(&mut self) {
+    self.overwritten = self.overwritten.and_then(|count| count.checked_add(1));
+  }
+
   fn on_total_data_loss(&mut self) {
+    self.reset_generation = self.reset_generation.saturating_add(1);
+    self.overwritten = Some(0);
     unsafe {
       // Safety: Total data loss runs under the common ring buffer lock.
       *self.unread_payload_bytes.0.as_mut() = 0;
@@ -779,7 +788,16 @@ impl LockHandle for LockHandleImpl {
 // TODO(mattklein123): High level limitations that will be addressed:
 // 1) Consider the use of msync() or similar to force flushing to disk periodically and/or at
 // shutdown.
+/// Runtime-only accounting, independent of ring file format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverwriteSnapshot {
+  pub reopened: bool,
+  pub reset_generation: u64,
+  pub overwritten: Option<u64>,
+}
+
 pub struct RingBufferImpl {
+  reopened: bool,
   _memory_do_not_use: MmapMut,
   common_ring_buffer: CommonRingBuffer<ExtraLockedData>,
   no_consumer_reservation_condition: Condvar,
@@ -924,6 +942,7 @@ impl RingBufferImpl {
     let memory_ptr: NonNull<[u8]> = memory[std::mem::size_of::<FileHeader>() ..].into();
 
     Ok(Arc::new(Self {
+      reopened: !created_file,
       _memory_do_not_use: memory,
       no_consumer_reservation_condition: Condvar::default(),
       no_producer_reservation_condition: Condvar::default(),
@@ -945,6 +964,8 @@ impl RingBufferImpl {
           unread_payload_bytes: SendSyncNonNull((&file_header.unread_payload_bytes).into()),
           unread_record_count: SendSyncNonNull((&file_header.unread_record_count).into()),
           crc32: SendSyncNonNull((&file_header.crc32).into()),
+          overwritten: Some(0),
+          reset_generation: 0,
           block_when_reserving_into_concurrent_read,
           per_record_crc32_check,
         },
@@ -1015,6 +1036,15 @@ impl RingBufferImpl {
     self: Arc<Self>,
   ) -> Result<Box<dyn RingBufferCursorConsumer>> {
     self.register_cursor_consumer_inner(true, "registering locked trigger cursor consumer")
+  }
+
+  pub fn overwrite_snapshot(&self) -> OverwriteSnapshot {
+    let guard = self.common_ring_buffer.locked_data.lock();
+    OverwriteSnapshot {
+      reopened: self.reopened,
+      reset_generation: guard.extra_locked_data.reset_generation,
+      overwritten: guard.extra_locked_data.overwritten,
+    }
   }
 
   pub fn locked_cursor_remaining_stats(&self) -> Result<(u64, u64)> {

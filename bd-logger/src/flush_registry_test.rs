@@ -301,6 +301,7 @@ async fn missing_device_command_total_drops_snapshot() {
     &snapshot_path,
     &PendingTriggerUploadsSnapshot {
       uploads: vec![record],
+      ..Default::default()
     },
   )
   .await
