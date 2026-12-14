@@ -15,6 +15,8 @@ use crate::upload::{
   DEVICE_COMMAND_RETENTION,
   DeviceCommandState,
   DeviceCommandUpdateTracker,
+  IntentDecision,
+  LogsUploadDecision,
   MAX_KNOWN_COMMANDS,
   Tracked,
   TrackedArtifactUpload,
@@ -50,6 +52,7 @@ use bd_proto::protos::client::api::api_request::Request_type;
 use bd_proto::protos::client::api::api_response::Response_type;
 use bd_proto::protos::client::api::device_command_update_ack::Disposition as AckDisposition;
 use bd_proto::protos::client::api::handshake_response::StreamSettings;
+use bd_proto::protos::client::api::log_upload_intent_response::UploadImmediately;
 use bd_proto::protos::client::api::state_update_request::StartedSession;
 use bd_proto::protos::client::api::upload_artifact_response::State as ArtifactUploadState;
 use bd_proto::protos::client::api::{
@@ -1876,6 +1879,43 @@ async fn flush_buffers_response_forwards_streaming_to_trigger_upload() {
   assert_matches!(
     trigger_upload.source,
     TriggerUploadSource::RemoteCommand(ref id) if !id.is_empty()
+  );
+}
+
+#[tokio::test]
+async fn group_grants_need_only_a_dump_id() {
+  let dump_id = Uuid::new_v4().to_string();
+  assert_matches!(
+    IntentDecision::from(LogsUploadDecision::UploadImmediately(UploadImmediately {
+      dump_id: Some(dump_id.clone()),
+      ..Default::default()
+    })),
+    IntentDecision::RecordGroup(grant) if grant.dump_id == dump_id
+  );
+
+  let mut setup = Setup::new().await;
+  assert_matches!(setup.next_stream(1.seconds()).await, Some(_));
+  setup.handshake_response(0, None, None).await;
+  setup
+    .send_response(ApiResponse {
+      response_type: Some(Response_type::FlushBuffers(FlushBuffers {
+        buffer_id_list: vec!["trigger".to_string()],
+        dump_id: Some(dump_id.clone()),
+        ..Default::default()
+      })),
+      ..Default::default()
+    })
+    .await;
+
+  let trigger_upload = tokio::time::timeout(1.std_seconds(), setup.trigger_upload_rx.recv())
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(trigger_upload.buffer_ids, ["trigger"]);
+  assert!(trigger_upload.streaming.is_none());
+  assert_matches!(
+    trigger_upload.source,
+    TriggerUploadSource::RecordGroup(grant) if grant.dump_id == dump_id
   );
 }
 

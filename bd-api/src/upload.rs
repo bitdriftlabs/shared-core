@@ -54,6 +54,7 @@ pub struct UploadResponse {
 pub enum IntentDecision {
   Drop,
   UploadImmediately,
+  RecordGroup(GroupUploadGrant),
 }
 
 impl From<SankeyPathUploadDecision> for IntentDecision {
@@ -69,8 +70,33 @@ impl From<LogsUploadDecision> for IntentDecision {
   fn from(decision: LogsUploadDecision) -> Self {
     match decision {
       LogsUploadDecision::Drop(_) => Self::Drop,
-      LogsUploadDecision::UploadImmediately(_) => Self::UploadImmediately,
+      LogsUploadDecision::UploadImmediately(approval) => {
+        approval.dump_id.map_or(Self::UploadImmediately, |dump_id| {
+          GroupUploadGrant::from_dump_id(dump_id).map_or(Self::Drop, Self::RecordGroup)
+        })
+      },
     }
+  }
+}
+
+/// Local recording state. The server authorizes uploads independently of this expiry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupUploadGrant {
+  pub dump_id: String,
+  pub expires_at_ms: i64,
+}
+
+impl GroupUploadGrant {
+  #[must_use]
+  pub fn from_dump_id(dump_id: String) -> Option<Self> {
+    Uuid::parse_str(&dump_id).ok()?;
+    let now_ms =
+      i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).ok()?;
+    // Bound local state for silent sessions and give up on work the server has likely expired.
+    Some(Self {
+      dump_id,
+      expires_at_ms: now_ms + 150_000,
+    })
   }
 }
 

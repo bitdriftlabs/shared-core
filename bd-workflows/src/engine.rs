@@ -60,6 +60,7 @@ use crate::workflow::{
   workflow_command_cooldown_key_prefix,
 };
 use anyhow::anyhow;
+use bd_api::upload::GroupUploadGrant;
 use bd_api::{DataUpload, TriggerUploadStreaming};
 use bd_client_common::file::{read_compressed_protobuf_file, write_compressed_protobuf_file};
 use bd_client_stats_store::{Counter, Histogram, Scope};
@@ -80,6 +81,10 @@ use time::OffsetDateTime;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+fn group_now_ms() -> i64 {
+  i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+}
 
 // This was previously serialized with bincode so we had to update the file every time we changed
 // the serialization format. The current version uses protobuf so we can avoid changing the file
@@ -107,8 +112,17 @@ pub struct WorkflowCommandLog {
 #[derive(Default)]
 pub struct ProcessLocalPendingFlushState {
   pending_flushes: RwLock<HashSet<FlushBufferId>>,
+  groups: RwLock<HashMap<String, i64>>,
+  group_streams: RwLock<Vec<GroupStream>>,
   #[cfg(feature = "test")]
   test_hook: Option<Arc<dyn PendingFlushStateTestHook>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct GroupStream {
+  dump_id: String,
+  expires_at_ms: i64,
+  buffers: TinySet<Cow<'static, str>>,
 }
 
 #[cfg(feature = "test")]
@@ -121,12 +135,56 @@ impl ProcessLocalPendingFlushState {
   pub fn new_with_test_hook(test_hook: Arc<dyn PendingFlushStateTestHook>) -> Self {
     Self {
       pending_flushes: RwLock::default(),
+      groups: RwLock::default(),
+      group_streams: RwLock::default(),
       test_hook: Some(test_hook),
     }
   }
 
   pub fn replace_pending_flushes(&self, flush_ids: impl IntoIterator<Item = FlushBufferId>) {
     *self.pending_flushes.write() = flush_ids.into_iter().collect();
+  }
+
+  pub fn group_count(&self, now_ms: i64) -> usize {
+    self
+      .groups
+      .read()
+      .values()
+      .filter(|&&deadline| deadline > now_ms)
+      .count()
+  }
+
+  pub fn track_group(&self, dump_id: String, until_ms: i64, now_ms: i64) -> bool {
+    let mut groups = self.groups.write();
+    groups.retain(|_, deadline| *deadline > now_ms);
+    if groups.contains_key(&dump_id) {
+      return true;
+    }
+    if groups.len() >= 5 {
+      return false;
+    }
+    groups.insert(dump_id, until_ms);
+    true
+  }
+
+  pub fn forget_group(&self, dump_id: &str) {
+    self.groups.write().remove(dump_id);
+  }
+
+  pub fn streaming_dump_ids(&self, buffer_id: &str) -> Vec<String> {
+    let streams = self.group_streams.read();
+    if streams.is_empty() {
+      return Vec::new();
+    }
+    let now = group_now_ms();
+    let mut ids: Vec<_> = streams
+      .iter()
+      .filter(|stream| stream.expires_at_ms > now && stream.buffers.contains(buffer_id))
+      .map(|stream| stream.dump_id.clone())
+      .collect();
+    ids.sort_unstable();
+    ids.truncate(5);
+    ids
   }
 
   pub fn mark_pending(&self, flush_id: FlushBufferId) {
@@ -341,6 +399,68 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
     true
   }
 
+  pub fn start_group_streaming(
+    &mut self,
+    grant: GroupUploadGrant,
+    buffer_ids: BTreeSet<String>,
+    session_id: &str,
+  ) {
+    let action_id = FlushBufferId::RecordGroup(grant.dump_id);
+    let now = group_now_ms();
+    let max_logs = self
+      .explicit_session_capture_streaming_log_count
+      .as_ref()
+      .map_or(0, |count| *count.read());
+    if max_logs == 0
+      || grant.expires_at_ms <= now
+      || (!self.state.session_id.is_empty() && self.state.session_id != session_id)
+      || self
+        .state
+        .streaming_actions
+        .iter()
+        .any(|action| action.id == action_id)
+    {
+      return;
+    }
+    let Some(mut action) = self
+      .flush_buffers_actions_resolver
+      .make_remote_streaming_action(
+        action_id,
+        buffer_ids,
+        session_id,
+        Streaming {
+          destination_continuous_buffer_ids: BTreeSet::new(),
+          max_logs_count: Some(max_logs.into()),
+        },
+      )
+    else {
+      return;
+    };
+    action.group_expires_at_ms = Some(grant.expires_at_ms);
+    self.state.streaming_actions.push(action);
+    self.sync_group_streams();
+    self.needs_state_persistence = true;
+  }
+
+  fn sync_group_streams(&self) {
+    *self.process_local_pending_flush_state.group_streams.write() = self
+      .state
+      .streaming_actions
+      .iter()
+      .filter_map(|action| {
+        let FlushBufferId::RecordGroup(id) = &action.id else {
+          return None;
+        };
+        let expires_at_ms = action.group_expires_at_ms?;
+        (!action.meets_termination_criteria()).then(|| GroupStream {
+          dump_id: id.clone(),
+          expires_at_ms,
+          buffers: action.destination_continuous_buffer_ids.clone(),
+        })
+      })
+      .collect();
+  }
+
   pub fn mark_flush_completed(&self, action_id: &FlushBufferId) {
     self
       .process_local_pending_flush_state
@@ -371,6 +491,18 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
       self.state.pending_sankey_actions = state.pending_sankey_actions;
 
       self.state.session_id.clone_from(&state.session_id);
+      let now = group_now_ms();
+      for action in &self.state.streaming_actions {
+        if let FlushBufferId::RecordGroup(id) = &action.id
+          && let Some(expiry) = action.group_expires_at_ms
+          && expiry > now
+        {
+          self
+            .process_local_pending_flush_state
+            .track_group(id.clone(), expiry, now);
+        }
+      }
+      self.sync_group_streams();
       let restored_cooldown_count = state.command_last_started_at_ns.len();
       self.state.command_last_started_at_ns = state
         .command_last_started_at_ns
@@ -549,6 +681,7 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
     self.state.streaming_actions = self
       .flush_buffers_actions_resolver
       .standardize_streaming_buffers(self.state.streaming_actions.clone());
+    self.sync_group_streams();
     self.rebuild_pending_workflow_command_index();
     self.state.refresh_tracing_counts_from_state();
 
@@ -976,6 +1109,27 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
           NegotiatorOutput::UploadApproved(action) => {
               self.on_log_upload_approved(&action);
           },
+          NegotiatorOutput::GroupApproved(action, grant) => {
+            self.state.pending_flush_actions.remove(&action);
+            self.needs_state_persistence = true;
+            let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+            let now = i64::try_from(now).unwrap_or(i64::MAX);
+            if !self.process_local_pending_flush_state.track_group(
+              grant.dump_id.clone(), grant.expires_at_ms, now,
+            ) {
+              log::debug!("skipping approved Record Group intent at local dump limit");
+              return;
+            }
+            let mut flush = BuffersToFlush::new(&action);
+            flush.group_grant = Some(grant);
+            if let Err(error) = self.buffers_to_flush_tx.try_send(flush) {
+              log::debug!("could not queue approved group recording: {error}");
+              if let Some(grant) = error.into_inner().group_grant {
+                self.process_local_pending_flush_state.forget_group(&grant.dump_id);
+              }
+              self.stats.buffers_to_flush_channel_send_failures.inc();
+            }
+          },
           NegotiatorOutput::UploadRejected(action) => {
             if action.has_tracing_lease() {
               self.state.active_streaming_tracing_count = self
@@ -1189,6 +1343,7 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
       let result = WorkflowsEngineResult {
         log_destination_buffer_ids: Cow::Borrowed(log_destination_buffer_ids),
         triggered_flushes_buffer_ids: TinySet::default(),
+        group_trigger_buffers: TinySet::default(),
         triggered_flush_buffers_action_ids: BTreeSet::default(),
         is_tracing_active: self.state.is_tracing_active(),
         logs_to_inject: TinyMap::default(),
@@ -1398,6 +1553,9 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
       .saturating_sub(result.terminated_tracing_streaming_actions_count);
 
     self.needs_state_persistence |= result.has_changed_streaming_actions;
+    if result.group_streams_changed {
+      self.sync_group_streams();
+    }
 
     let flush_buffers_actions_processing_result = self
       .flush_buffers_actions_resolver
@@ -1463,9 +1621,27 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
           self.state.active_streaming_tracing_count.saturating_add(1);
       }
 
+      if matches!(action.id, FlushBufferId::RecordGroup(_)) {
+        let pending_groups = self
+          .state
+          .pending_flush_actions
+          .iter()
+          .filter(|pending| matches!(pending.id, FlushBufferId::RecordGroup(_)))
+          .count();
+        let now = i64::try_from(now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+        if pending_groups + self.process_local_pending_flush_state.group_count(now) >= 5 {
+          self.stats.group_dump_limit_skips.inc();
+          log::debug!("skipping Record Group intent at local dump limit");
+          continue;
+        }
+      }
       self.state.pending_flush_actions.insert(action.clone());
       if let Err(e) = self.flush_buffers_negotiator_input_tx.try_send(action) {
         log::debug!("failed to send flush buffers action intent for intent negotiation: {e}");
+        let unsent = e.into_inner();
+        if matches!(unsent.id, FlushBufferId::RecordGroup(_)) {
+          self.state.pending_flush_actions.remove(&unsent);
+        }
         self.stats.intent_negotiation_channel_send_failures.inc();
       }
 
@@ -1478,6 +1654,7 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
         .triggered_flush_buffers_action_ids,
       triggered_flushes_buffer_ids: flush_buffers_actions_processing_result
         .triggered_flushes_buffer_ids,
+      group_trigger_buffers: flush_buffers_actions_processing_result.group_trigger_buffers,
       is_tracing_active: self.state.is_tracing_active(),
       logs_to_inject: logs_to_inject
         .into_iter()
@@ -1674,6 +1851,7 @@ pub struct WorkflowsEngineResult<'a> {
   pub triggered_flush_buffers_action_ids: BTreeSet<Cow<'a, FlushBufferId>>,
   // The identifier of trigger buffers that should be flushed.
   pub triggered_flushes_buffer_ids: TinySet<Cow<'static, str>>,
+  pub group_trigger_buffers: TinySet<Cow<'static, str>>,
 
   // Whether tracing is currently active for this session.
   pub is_tracing_active: bool,
@@ -2115,6 +2293,7 @@ struct WorkflowsEngineStats {
   // The number of times the engine failed to send a log upload intent request to the intent
   // negotiator.
   intent_negotiation_channel_send_failures: Counter,
+  group_dump_limit_skips: Counter,
 
   /// The number of new sessions observed. Note that thrashing between sessions will count the
   /// same session multiple times.
@@ -2142,6 +2321,7 @@ impl WorkflowsEngineStats {
 
       buffers_to_flush_channel_send_failures: scope
         .counter("buffers_to_flush_channel_send_failures_total"),
+      group_dump_limit_skips: scope.counter("group_dump_limit_skips"),
       intent_negotiation_channel_send_failures: scope
         .counter("intent_negotiation_channel_send_failures_total"),
       sessions_total: scope.counter("sessions_total"),

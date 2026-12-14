@@ -27,7 +27,7 @@ use crate::trigger_upload_artifact::{
   WorkflowAttachmentReference,
 };
 use crate::workflow_attachment_upload::WorkflowAttachmentUploadHandle;
-use bd_api::upload::{LogBatch, TrackedLogUploadIntent};
+use bd_api::upload::{GroupUploadGrant, LogBatch, TrackedLogUploadIntent};
 use bd_api::{
   DeviceCommandUploadAdmission,
   DeviceCommandUploadMetadata,
@@ -152,7 +152,12 @@ pub struct RemoteFlushStreamingRequest {
   pub(crate) id: String,
   pub(crate) buffer_ids: Vec<String>,
   pub(crate) session_id: String,
-  pub(crate) streaming: TriggerUploadStreaming,
+  pub(crate) kind: FlushStreamingKind,
+}
+
+pub enum FlushStreamingKind {
+  Remote(TriggerUploadStreaming),
+  Group(GroupUploadGrant),
 }
 
 impl RemoteFlushStreamingRequest {
@@ -166,7 +171,16 @@ impl RemoteFlushStreamingRequest {
       id,
       buffer_ids,
       session_id,
-      streaming,
+      kind: FlushStreamingKind::Remote(streaming),
+    }
+  }
+
+  fn group(grant: GroupUploadGrant, buffer_ids: Vec<String>, session_id: String) -> Self {
+    Self {
+      id: grant.dump_id.clone(),
+      buffer_ids,
+      session_id,
+      kind: FlushStreamingKind::Group(grant),
     }
   }
 }
@@ -245,6 +259,8 @@ pub struct BufferUploadManager {
   // Keeps track of triggers with active uploads. This is used to de-dupe requests to upload a
   // buffer which is already being uploaded.
   active_trigger_uploads: HashSet<String>,
+  group_readers: HashMap<String, String>,
+  seen_groups: HashMap<String, GroupUploadGrant>,
 
   // Used to log internal logs to the ring buffer.
   logging: Arc<dyn bd_internal_logging::Logger>,
@@ -310,6 +326,8 @@ impl BufferUploadManager {
       trigger_buffers: HashMap::new(),
       shutdowns: HashMap::new(),
       active_trigger_uploads: HashSet::new(),
+      group_readers: HashMap::new(),
+      seen_groups: HashMap::new(),
       logging,
       stream_buffer_shutdown_trigger: None,
       old_logs_dropped: stats.counter("old_logs_dropped"),
@@ -349,6 +367,7 @@ impl BufferUploadManager {
           self.handle_trigger_uploads(trigger, &trigger_upload_complete_tx).await?,
         Some(completed_trigger_buffer) = trigger_upload_complete_rx.recv() => {
           self.active_trigger_uploads.remove(&completed_trigger_buffer);
+          self.group_readers.remove(&completed_trigger_buffer);
           log::debug!("released active trigger upload for buffer {completed_trigger_buffer}");
           if let Some(test_hooks) = &self.test_hooks {
             test_hooks.trigger_buffer_upload_completed(&completed_trigger_buffer);
@@ -394,9 +413,49 @@ impl BufferUploadManager {
     // internal key for retries and replay, so they fall back to the logical trigger ID.
     let trigger_upload_identity = TriggerUploadIdentity::new(&source, request_trigger_uuid);
     let mut trigger_upload_source = PersistedTriggerUploadSource::from(&source);
+    let group_grant = match &source {
+      TriggerUploadSource::RecordGroup(grant) => Some(grant),
+      _ => None,
+    };
+    let existing_group_upload = if let Some(grant) = group_grant {
+      let now = group_now();
+      self
+        .seen_groups
+        .retain(|_, grant| grant.expires_at_ms > now);
+      self
+        .pending_trigger_uploads
+        .prune_expired_completed_groups(now)
+        .await;
+      let existing = self
+        .pending_trigger_uploads
+        .pending_upload(&grant.dump_id)
+        .await;
+      if self.seen_groups.contains_key(&grant.dump_id)
+        || existing
+          .as_ref()
+          .is_some_and(|upload| upload.lifecycle == PersistedTriggerUploadLifecycle::Completed)
+        || (grant.expires_at_ms <= now && existing.is_none())
+        || (grant.expires_at_ms > now
+          && !self.process_local_pending_flush_state.track_group(
+            grant.dump_id.clone(),
+            grant.expires_at_ms,
+            now,
+          ))
+      {
+        log::debug!("skipping expired, duplicate or over-capacity group grant");
+        return Ok(());
+      }
+      self
+        .seen_groups
+        .insert(grant.dump_id.clone(), grant.clone());
+      existing
+    } else {
+      None
+    };
     let trigger_upload_streaming = streaming.as_ref().map(Into::into);
     let is_remote_streaming_activation = matches!(source, TriggerUploadSource::RemoteCommand(_));
     let mut eligible_buffer_ids = vec![];
+    let mut attached_buffers = vec![];
     let mut scheduled_consumers = vec![];
     let mut buffer_summaries = Vec::new();
     let buffer_ids = if buffer_ids.is_empty() {
@@ -439,12 +498,23 @@ impl BufferUploadManager {
 
     for buffer_id in buffer_ids {
       // Admission is also deduped by buffer while a trigger upload is already active. If buffer B
-      // is currently flushing because some earlier source ID admitted it, a later request for B is
-      // dropped here before persistence rather than stacking up a second pending upload for that
-      // same buffer. A partially overlapping request can still proceed for any other buffers that
-      // are not already active.
+      // is currently flushing, a later group can join an existing group reader. All other requests
+      // skip B rather than stacking up a second pending upload. A partially overlapping request
+      // can still proceed for any other buffers that are not already active.
       if self.active_trigger_uploads.contains(&buffer_id) {
-        log::debug!("ignoring upload for {buffer_id}, already in progress");
+        if let (Some(grant), Some(owner)) = (group_grant, self.group_readers.get(&buffer_id)) {
+          match self
+            .pending_trigger_uploads
+            .attach_group(owner, &buffer_id, grant.clone())
+            .await
+          {
+            Ok(true) => attached_buffers.push(buffer_id),
+            Ok(false) => log::debug!("group reader for {buffer_id} is no longer in the registry"),
+            Err(error) => log::warn!("failed to attach group to buffer {buffer_id}: {error:#}"),
+          }
+        } else {
+          log::debug!("ignoring upload for {buffer_id}, already in progress");
+        }
         continue;
       }
 
@@ -468,7 +538,7 @@ impl BufferUploadManager {
         )
         .await;
 
-        let trigger_consumer = self.new_trigger_consumer(
+        let mut trigger_consumer = self.new_trigger_consumer(
           &buffer_id,
           trigger_upload_identity.clone(),
           command_stream_id.clone(),
@@ -485,6 +555,12 @@ impl BufferUploadManager {
               .accounting
               .summary(&buffer_id, &buffer, snapshot),
           ));
+        }
+        if let Some(grant) = group_grant {
+          trigger_consumer.group_grant = Some(grant.clone());
+          self
+            .group_readers
+            .insert(buffer_id.clone(), grant.dump_id.clone());
         }
         self.active_trigger_uploads.insert(buffer_id.clone());
         eligible_buffer_ids.push(buffer_id.clone());
@@ -529,8 +605,13 @@ impl BufferUploadManager {
       session_id: session_id.clone(),
       buffers: eligible_buffer_ids
         .iter()
-        .cloned()
-        .map(PersistedTriggerUploadBufferProgress::new)
+        .map(|id| {
+          existing_group_upload
+            .as_ref()
+            .and_then(|upload| upload.buffers.iter().find(|buffer| &buffer.buffer_id == id))
+            .cloned()
+            .unwrap_or_else(|| PersistedTriggerUploadBufferProgress::new(id.clone()))
+        })
         .collect(),
       streaming: trigger_upload_streaming,
       lifecycle: PersistedTriggerUploadLifecycle::ReadyToUpload,
@@ -548,6 +629,7 @@ impl BufferUploadManager {
           );
           for buffer_id in &eligible_buffer_ids {
             self.active_trigger_uploads.remove(buffer_id);
+            self.group_readers.remove(buffer_id);
           }
           if let Some(completion_tx) = completion_tx.take() {
             let _ignored = completion_tx.send(TriggerUploadCompletion::Failed);
@@ -596,6 +678,21 @@ impl BufferUploadManager {
       None
     };
 
+    let group_streaming_request = group_grant.and_then(|grant| {
+      attached_buffers.extend(eligible_buffer_ids.iter().cloned());
+      if attached_buffers.is_empty() {
+        self
+          .process_local_pending_flush_state
+          .forget_group(&grant.dump_id);
+        return None;
+      }
+      Some(RemoteFlushStreamingRequest::group(
+        grant.clone(),
+        attached_buffers,
+        session_id.clone(),
+      ))
+    });
+
     // Remote-command streaming should only become visible once the associated trigger upload has
     // actually completed. We therefore carry the activation request alongside the upload and only
     // deliver it from the aggregate completion task below.
@@ -634,6 +731,17 @@ impl BufferUploadManager {
     let logging = self.logging.clone();
     let trigger_upload_complete_tx = trigger_upload_complete_tx.clone();
     tokio::spawn(async move {
+      // Avoid holding up the upload manager while the logging task applies buffer config.
+      if let Some(request) = group_streaming_request {
+        tokio::select! {
+          () = shutdown.cancelled() => return,
+          result = remote_flush_streaming_tx.send(request) => {
+            if let Err(error) = result {
+              log::debug!("could not activate group streaming: {error}");
+            }
+          },
+        }
+      }
       let mut completion_tx = completion_tx;
       if let Some(start_upload_rx) = start_device_command_upload_rx {
         tokio::select! {
@@ -812,9 +920,15 @@ impl BufferUploadManager {
 
       // Make completion visible to workflows only after the durable registry entry is gone. That
       // keeps the process-local pending set aligned with the persisted source of truth.
-      pending_trigger_uploads
-        .remove(&trigger_upload_identity.durable_upload_id)
-        .await;
+      if matches!(source, TriggerUploadSource::RecordGroup(_)) {
+        pending_trigger_uploads
+          .mark_group_flush_completed(&trigger_upload_identity.durable_upload_id)
+          .await;
+      } else {
+        pending_trigger_uploads
+          .remove(&trigger_upload_identity.durable_upload_id)
+          .await;
+      }
       process_local_pending_flush_state.mark_completed(&tracked_flush_id);
       if let Some(test_hooks) = &test_hooks {
         test_hooks.remote_streaming_trigger_upload_completed();
@@ -1139,6 +1253,46 @@ impl BufferUploadManager {
         continue;
       }
 
+      if let PersistedTriggerUploadSource::RecordGroup(grant) = &pending_upload.source {
+        let now = group_now();
+        if grant.expires_at_ms <= now
+          && pending_upload.buffers.iter().all(|buffer| {
+            buffer
+              .attached_groups
+              .iter()
+              .all(|group| group.expires_at_ms <= now)
+          })
+        {
+          Self::clear_trigger_upload_artifacts(
+            self.logger_state_directory.as_ref(),
+            &pending_upload.id,
+            &pending_upload.buffer_ids(),
+          )
+          .await;
+          self
+            .pending_trigger_uploads
+            .remove(&pending_upload.id)
+            .await;
+          continue;
+        }
+
+        for buffer in &pending_upload.buffers {
+          for attached in &buffer.attached_groups {
+            if attached.expires_at_ms > now
+              && self.process_local_pending_flush_state.track_group(
+                attached.dump_id.clone(),
+                attached.expires_at_ms,
+                now,
+              )
+            {
+              self
+                .seen_groups
+                .insert(attached.dump_id.clone(), attached.clone());
+            }
+          }
+        }
+      }
+
       if matches!(
         pending_upload.lifecycle,
         PersistedTriggerUploadLifecycle::Completed | PersistedTriggerUploadLifecycle::Failed
@@ -1160,7 +1314,8 @@ impl BufferUploadManager {
       self
         .handle_trigger_uploads(
           match &pending_upload.source {
-            PersistedTriggerUploadSource::RemoteCommand(_) => TriggerUpload::new(
+            PersistedTriggerUploadSource::RemoteCommand(_)
+            | PersistedTriggerUploadSource::RecordGroup(_) => TriggerUpload::new(
               pending_upload.buffer_ids(),
               pending_upload.streaming(),
               pending_upload.source.to_trigger_upload_source(),
@@ -1264,7 +1419,8 @@ impl BufferUploadManager {
         buffer_name.to_string(),
         self.state_upload_handle.clone(),
         self.workflow_upload_handle.clone(),
-      ),
+      )
+      .with_group_state(self.process_local_pending_flush_state.clone()),
       shutdown_trigger,
     ))
   }
@@ -1440,6 +1596,8 @@ struct ContinuousBufferUploader {
   state_upload_handle: Option<Arc<StateUploadHandle>>,
   workflow_upload_handle: Option<Arc<WorkflowAttachmentUploadHandle>>,
   retention_handle: RetentionHandle,
+  group_state: Option<Arc<ProcessLocalPendingFlushState>>,
+  dump_ids: Vec<String>,
 }
 
 impl ContinuousBufferUploader {
@@ -1464,7 +1622,14 @@ impl ContinuousBufferUploader {
       state_upload_handle,
       workflow_upload_handle,
       retention_handle,
+      group_state: None,
+      dump_ids: Vec::new(),
     }
+  }
+
+  fn with_group_state(mut self, state: Arc<ProcessLocalPendingFlushState>) -> Self {
+    self.group_state = Some(state);
+    self
   }
   // Attempts to upload all logs in the provided buffer. For every polling interval we
   // attempt to drain as many logs as possible, up to to the batch size. When a batch is
@@ -1477,6 +1642,9 @@ impl ContinuousBufferUploader {
         () = self.shutdown.cancelled() => return Ok(()),
         entry = self.consumer.read() => {
             debug_assert!(entry.is_ok(), "consumer should not fail");
+            if self.dump_ids.is_empty() && let Some(state) = &self.group_state {
+              self.dump_ids = state.streaming_dump_ids(&self.buffer_id);
+            }
             self.batch_builder.add_log(entry?.to_vec());
             if let Some(oldest) = self.consumer.oldest_timestamp_micros() {
               self.retention_handle.update_retention_micros(oldest);
@@ -1526,6 +1694,7 @@ impl ContinuousBufferUploader {
     }
     let timestamp_range = self.batch_builder.timestamp_range();
     let (logs, field_sets) = self.batch_builder.take();
+    let dump_ids = take(&mut self.dump_ids);
     let logs_len = logs.len();
     log::debug!("flushing {logs_len} logs");
 
@@ -1538,14 +1707,17 @@ impl ContinuousBufferUploader {
     let upload_future = async {
       let Ok(service) = self.log_upload_service.ready().await;
       let Ok(result) = service
-        .call(UploadRequest::new(
-          LogBatch {
-            logs,
-            buffer_id: self.buffer_id.clone(),
-            field_sets,
-          },
-          false,
-        ))
+        .call(
+          UploadRequest::new(
+            LogBatch {
+              logs,
+              buffer_id: self.buffer_id.clone(),
+              field_sets,
+            },
+            false,
+          )
+          .with_dump_ids(dump_ids),
+        )
         .await;
       result
     };
@@ -1713,6 +1885,7 @@ struct CompleteBufferUpload {
   pending_batch_reads: usize,
   consumed: bool,
   artifact_store: TriggerUploadArtifactStore,
+  group_grant: Option<GroupUploadGrant>,
   buffer: Arc<Buffer>,
   output_truncated: bool,
 }
@@ -1801,6 +1974,7 @@ impl CompleteBufferUpload {
       pending_batch_reads: 0,
       consumed: false,
       artifact_store,
+      group_grant: None,
       buffer,
       output_truncated: false,
     }
@@ -1899,6 +2073,11 @@ impl CompleteBufferUpload {
 
   #[allow(clippy::needless_pass_by_ref_mut)]
   async fn discard_duplicate_queued_batch(&mut self) -> anyhow::Result<()> {
+    // A staged group batch already has a fixed UUID and membership. Replay it first and let
+    // successful recovery advance the buffer if the matching logs are still present.
+    if self.group_grant.is_some() {
+      return Ok(());
+    }
     let Some(queued_batch) = self.artifact_store.queued_batch().await? else {
       return Ok(());
     };
@@ -1954,10 +2133,38 @@ impl CompleteBufferUpload {
     }
     // The staged batch does not keep its field sets: they are used from memory below. A batch
     // recovered after a restart resolves them from the table instead.
+    let mut dump_ids = Vec::new();
+    if let Some(grant) = &self.group_grant {
+      let now = group_now();
+      if grant.expires_at_ms > now {
+        dump_ids.push(grant.dump_id.clone());
+      }
+      if let Some(upload) = self
+        .pending_trigger_uploads
+        .pending_upload(self.trigger_upload_identity.durable_upload_id())
+        .await
+        && let Some(buffer) = upload
+          .buffers
+          .into_iter()
+          .find(|buffer| buffer.buffer_id == self.buffer_id)
+      {
+        dump_ids.extend(
+          buffer
+            .attached_groups
+            .into_iter()
+            .filter(|group| group.expires_at_ms > now)
+            .map(|group| group.dump_id),
+        );
+      }
+      dump_ids.truncate(5);
+      if dump_ids.is_empty() {
+        return Err(TriggerBatchUploadCanceled.into());
+      }
+    }
     let (logs, field_sets) = self.batch_builder.take();
     self
       .artifact_store
-      .stage_batch_with_attachments(
+      .stage_group_batch(
         logs,
         workflow_attachment_ids
           .into_iter()
@@ -1966,6 +2173,7 @@ impl CompleteBufferUpload {
             session_id,
           })
           .collect(),
+        dump_ids,
       )
       .await?;
     self.consumer.finish_reads(self.pending_batch_reads)?;
@@ -2071,6 +2279,7 @@ impl CompleteBufferUpload {
           },
           false,
         )
+        .with_dump_ids(batch.dump_ids)
         .with_request_trigger_uuid(self.trigger_upload_identity.request_trigger_uuid.clone())
         .with_device_command_upload(self.device_command_upload.clone()),
       )
@@ -2107,6 +2316,19 @@ impl CompleteBufferUpload {
 
   fn discard_uploaded_buffer_prefix(&mut self, uploaded_logs: &[Vec<u8>]) -> anyhow::Result<()> {
     if uploaded_logs.is_empty() {
+      return Ok(());
+    }
+
+    if self.group_grant.is_some() {
+      // Peeking does not reserve a divergent record. Leave it at the head for the
+      // normal batch reader, rather than skipping it on this recovery pass.
+      for log in uploaded_logs {
+        if self.buffer.peek_oldest_record()?.as_ref() != Some(log) {
+          break;
+        }
+        self.consumer.start_read(false)?;
+        self.consumer.finish_read()?;
+      }
       return Ok(());
     }
 
@@ -2162,4 +2384,8 @@ fn timestamp_range_for_logs(logs: &[Vec<u8>]) -> Option<(u64, u64)> {
   }
 
   oldest_micros.zip(newest_micros)
+}
+
+fn group_now() -> i64 {
+  i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
 }

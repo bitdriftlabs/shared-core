@@ -14,6 +14,7 @@ use crate::upload::{
   self,
   DeviceCommandState,
   DeviceCommandUpdateTracker,
+  GroupUploadGrant,
   StateTracker,
   TrackedStatsUploadRequest,
 };
@@ -1359,6 +1360,22 @@ impl Api {
             .session_strategy
             .session_id()
             .map_err(|_| anyhow!("remote trigger upload session id"))?;
+
+          if let Some(dump_id) = flush_buffers.dump_id {
+            if let Some(grant) = GroupUploadGrant::from_dump_id(dump_id) {
+              self
+                .trigger_upload_tx
+                .send(TriggerUpload::new(
+                  flush_buffers.buffer_id_list,
+                  None,
+                  TriggerUploadSource::RecordGroup(grant),
+                  session_id.to_string(),
+                ))
+                .await
+                .map_err(|_| anyhow!("remote group upload tx"))?;
+            }
+            continue;
+          }
 
           self
             .trigger_upload_tx

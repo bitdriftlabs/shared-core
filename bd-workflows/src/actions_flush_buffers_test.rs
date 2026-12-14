@@ -180,6 +180,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
 
   let result = resolver.standardize_streaming_buffers(vec![
     StreamingBuffersAction {
+      group_expires_at_ms: None,
       tracing_lease: false,
       id: FlushBufferId::WorkflowActionId("action_id_1".to_string()),
       session_id: "foo_session_id".to_string(),
@@ -192,6 +193,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
       logs_count: 0,
     },
     StreamingBuffersAction {
+      group_expires_at_ms: None,
       tracing_lease: false,
       id: FlushBufferId::WorkflowActionId("action_id_2".to_string()),
       session_id: "foo_session_id".to_string(),
@@ -204,6 +206,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
       logs_count: 0,
     },
     StreamingBuffersAction {
+      group_expires_at_ms: None,
       tracing_lease: false,
       id: FlushBufferId::WorkflowActionId("action_id_3".to_string()),
       session_id: "foo_session_id".to_string(),
@@ -219,6 +222,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
       logs_count: 0,
     },
     StreamingBuffersAction {
+      group_expires_at_ms: None,
       tracing_lease: false,
       id: FlushBufferId::WorkflowActionId("action_id_4".to_string()),
       session_id: "foo_session_id".to_string(),
@@ -231,6 +235,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
       logs_count: 0,
     },
     StreamingBuffersAction {
+      group_expires_at_ms: None,
       tracing_lease: false,
       id: FlushBufferId::WorkflowActionId("action_id_5".to_string()),
       session_id: "bar_session_id".to_string(),
@@ -250,6 +255,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
   assert_eq!(
     vec![
       StreamingBuffersAction {
+        group_expires_at_ms: None,
         tracing_lease: false,
         id: FlushBufferId::WorkflowActionId("action_id_1".to_string()),
         session_id: "foo_session_id".to_string(),
@@ -261,6 +267,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
         logs_count: 0,
       },
       StreamingBuffersAction {
+        group_expires_at_ms: None,
         tracing_lease: false,
         id: FlushBufferId::WorkflowActionId("action_id_3".to_string()),
         session_id: "foo_session_id".to_string(),
@@ -272,6 +279,7 @@ async fn streaming_buffers_standardization_removes_references_to_non_existing_bu
         logs_count: 0,
       },
       StreamingBuffersAction {
+        group_expires_at_ms: None,
         tracing_lease: false,
         id: FlushBufferId::WorkflowActionId("action_id_5".to_string()),
         session_id: "bar_session_id".to_string(),
@@ -332,6 +340,7 @@ fn process_flush_buffers_actions() {
       streaming: None,
     }]),
     &[StreamingBuffersAction {
+      group_expires_at_ms: None,
       tracing_lease: false,
       id: FlushBufferId::WorkflowActionId("action_id_3".to_string()),
       session_id: "foo_session_id".to_string(),
@@ -358,6 +367,7 @@ fn process_flush_buffers_actions() {
         Cow::Owned(FlushBufferId::WorkflowActionId("action_id_3".into())),
         Cow::Owned(FlushBufferId::WorkflowActionId("action_id_4".into())),
       ]),
+      group_trigger_buffers: TinySet::default(),
       triggered_flushes_buffer_ids: TinySet::from(["existing_trigger_buffer_id".into()])
     },
     result
@@ -429,6 +439,7 @@ fn process_flush_buffer_action_with_no_buffers() {
       triggered_flush_buffers_action_ids: BTreeSet::from([Cow::Owned(
         FlushBufferId::WorkflowActionId("action_id".into())
       )]),
+      group_trigger_buffers: TinySet::default(),
       triggered_flushes_buffer_ids: TinySet::from(["existing_trigger_buffer_id".into(),])
     },
     result
@@ -449,6 +460,7 @@ fn process_streaming_buffers_actions() {
     vec![
       (
         StreamingBuffersAction {
+          group_expires_at_ms: None,
           tracing_lease: false,
           id: FlushBufferId::WorkflowActionId("action_id_1".to_string()),
           session_id: "foo_session_id".to_string(),
@@ -461,6 +473,7 @@ fn process_streaming_buffers_actions() {
       ),
       (
         StreamingBuffersAction {
+          group_expires_at_ms: None,
           tracing_lease: false,
           id: FlushBufferId::WorkflowActionId("action_id_2".to_string()),
           session_id: "foo_session_id".to_string(),
@@ -480,8 +493,10 @@ fn process_streaming_buffers_actions() {
     StreamingBuffersActionsProcessingResult {
       log_destination_buffer_ids: TinySet::from(["continuous_buffer_id".into()]),
       has_changed_streaming_actions: true,
+      group_streams_changed: false,
       terminated_tracing_streaming_actions_count: 0,
       updated_streaming_actions: vec![StreamingBuffersAction {
+        group_expires_at_ms: None,
         tracing_lease: false,
         id: FlushBufferId::WorkflowActionId("action_id_1".to_string()),
         session_id: "foo_session_id".to_string(),

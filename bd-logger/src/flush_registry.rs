@@ -11,6 +11,7 @@ mod flush_registry_test;
 
 use crate::buffer_accounting::{BufferAccounting, DrainBaseline};
 use crate::trigger_upload_artifact::TRIGGER_UPLOAD_ARTIFACTS_DIRECTORY;
+use bd_api::upload::GroupUploadGrant;
 use bd_api::{DeviceCommandUploadMetadata, TriggerUploadSource, TriggerUploadStreaming};
 use bd_client_common::file::{
   read_compressed_protobuf_file_if_exists,
@@ -51,6 +52,7 @@ pub enum PersistedTriggerUploadSource {
   ExplicitSessionCapture(String),
   RemoteCommand(String),
   RemoteDeviceCommand(DeviceCommandUploadMetadata),
+  RecordGroup(GroupUploadGrant),
 }
 
 impl From<&TriggerUploadSource> for PersistedTriggerUploadSource {
@@ -59,6 +61,7 @@ impl From<&TriggerUploadSource> for PersistedTriggerUploadSource {
       TriggerUploadSource::WorkflowAction(id) => Self::WorkflowAction(id.clone()),
       TriggerUploadSource::ExplicitSessionCapture(id) => Self::ExplicitSessionCapture(id.clone()),
       TriggerUploadSource::RemoteCommand(id) => Self::RemoteCommand(id.clone()),
+      TriggerUploadSource::RecordGroup(grant) => Self::RecordGroup(grant.clone()),
     }
   }
 }
@@ -69,6 +72,7 @@ impl PersistedTriggerUploadSource {
       Self::WorkflowAction(id) => TriggerUploadSource::WorkflowAction(id.clone()),
       Self::ExplicitSessionCapture(id) => TriggerUploadSource::ExplicitSessionCapture(id.clone()),
       Self::RemoteCommand(id) => TriggerUploadSource::RemoteCommand(id.clone()),
+      Self::RecordGroup(grant) => TriggerUploadSource::RecordGroup(grant.clone()),
       Self::RemoteDeviceCommand(metadata) => {
         TriggerUploadSource::RemoteCommand(metadata.command_id.clone())
       },
@@ -80,6 +84,7 @@ impl PersistedTriggerUploadSource {
       Self::WorkflowAction(id) => FlushBufferId::WorkflowActionId(id.clone()),
       Self::ExplicitSessionCapture(id) => FlushBufferId::ExplicitSessionCapture(id.clone()),
       Self::RemoteCommand(id) => FlushBufferId::RemoteCommand(id.clone()),
+      Self::RecordGroup(grant) => FlushBufferId::RecordGroup(grant.dump_id.clone()),
       Self::RemoteDeviceCommand(metadata) => {
         FlushBufferId::RemoteCommand(metadata.command_id.clone())
       },
@@ -94,6 +99,7 @@ pub fn flush_buffer_id_from_trigger_upload_source(source: &TriggerUploadSource) 
       FlushBufferId::ExplicitSessionCapture(id.clone())
     },
     TriggerUploadSource::RemoteCommand(id) => FlushBufferId::RemoteCommand(id.clone()),
+    TriggerUploadSource::RecordGroup(grant) => FlushBufferId::RecordGroup(grant.dump_id.clone()),
   }
 }
 
@@ -167,6 +173,7 @@ pub struct PersistedTriggerUploadBufferProgress {
   pub lifecycle: PersistedTriggerUploadBufferLifecycle,
   pub uploaded_batches_count: u64,
   pub uploaded_logs_count: u64,
+  pub attached_groups: Vec<GroupUploadGrant>,
 }
 
 impl PersistedTriggerUploadBufferProgress {
@@ -178,6 +185,7 @@ impl PersistedTriggerUploadBufferProgress {
       lifecycle: PersistedTriggerUploadBufferLifecycle::Pending,
       uploaded_batches_count: 0,
       uploaded_logs_count: 0,
+      attached_groups: Vec::new(),
     }
   }
 }
@@ -268,6 +276,8 @@ struct PersistedTriggerUploadSourceRecord {
   id: String,
   #[field(id = 3)]
   total_result_bytes: Option<u64>,
+  #[field(id = 5)]
+  expires_at_ms: i64,
 }
 
 impl PersistedTriggerUploadSourceRecord {
@@ -299,6 +309,9 @@ enum PersistedTriggerUploadSourceKindRecord {
   #[field(id = 4)]
   #[field(deserialize)]
   RemoteDeviceCommand,
+  #[field(id = 5)]
+  #[field(deserialize)]
+  RecordGroup,
 }
 
 #[proto_serializable]
@@ -333,6 +346,15 @@ struct PersistedTriggerUploadBufferProgressRecord {
   uploaded_batches_count: u64,
   #[field(id = 4)]
   uploaded_logs_count: u64,
+  #[field(id = 5)]
+  attached_groups: Vec<PersistedAttachedGroup>,
+}
+
+#[proto_serializable]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PersistedAttachedGroup {
+  #[field(id = 1)]
+  grant: PersistedTriggerUploadSourceRecord,
 }
 
 #[proto_serializable]
@@ -402,6 +424,15 @@ impl From<&PersistedTriggerUploadBufferProgress> for PersistedTriggerUploadBuffe
       lifecycle: buffer.lifecycle.into(),
       uploaded_batches_count: buffer.uploaded_batches_count,
       uploaded_logs_count: buffer.uploaded_logs_count,
+      attached_groups: buffer
+        .attached_groups
+        .iter()
+        .map(|grant| PersistedAttachedGroup {
+          grant: PersistedTriggerUploadSourceRecord::from(
+            &PersistedTriggerUploadSource::RecordGroup(grant.clone()),
+          ),
+        })
+        .collect(),
     }
   }
 }
@@ -413,6 +444,16 @@ impl From<PersistedTriggerUploadBufferProgressRecord> for PersistedTriggerUpload
       lifecycle: buffer.lifecycle.into(),
       uploaded_batches_count: buffer.uploaded_batches_count,
       uploaded_logs_count: buffer.uploaded_logs_count,
+      attached_groups: buffer
+        .attached_groups
+        .into_iter()
+        .filter_map(
+          |record| match PersistedTriggerUploadSource::from(record.grant) {
+            PersistedTriggerUploadSource::RecordGroup(grant) => Some(grant),
+            _ => None,
+          },
+        )
+        .collect(),
     }
   }
 }
@@ -467,22 +508,29 @@ impl From<&PersistedTriggerUploadSource> for PersistedTriggerUploadSourceRecord 
       PersistedTriggerUploadSource::WorkflowAction(id) => Self {
         kind: PersistedTriggerUploadSourceKindRecord::WorkflowAction,
         id: id.clone(),
-        total_result_bytes: None,
+        ..Default::default()
       },
       PersistedTriggerUploadSource::ExplicitSessionCapture(id) => Self {
         kind: PersistedTriggerUploadSourceKindRecord::ExplicitSessionCapture,
         id: id.clone(),
-        total_result_bytes: None,
+        ..Default::default()
       },
       PersistedTriggerUploadSource::RemoteCommand(id) => Self {
         kind: PersistedTriggerUploadSourceKindRecord::RemoteCommand,
         id: id.clone(),
-        total_result_bytes: None,
+        ..Default::default()
+      },
+      PersistedTriggerUploadSource::RecordGroup(grant) => Self {
+        kind: PersistedTriggerUploadSourceKindRecord::RecordGroup,
+        id: grant.dump_id.clone(),
+        expires_at_ms: grant.expires_at_ms,
+        ..Default::default()
       },
       PersistedTriggerUploadSource::RemoteDeviceCommand(metadata) => Self {
         kind: PersistedTriggerUploadSourceKindRecord::RemoteDeviceCommand,
         id: metadata.command_id.clone(),
         total_result_bytes: Some(metadata.total_result_bytes),
+        ..Default::default()
       },
     }
   }
@@ -496,6 +544,10 @@ impl From<PersistedTriggerUploadSourceRecord> for PersistedTriggerUploadSource {
         Self::ExplicitSessionCapture(source.id)
       },
       PersistedTriggerUploadSourceKindRecord::RemoteCommand => Self::RemoteCommand(source.id),
+      PersistedTriggerUploadSourceKindRecord::RecordGroup => Self::RecordGroup(GroupUploadGrant {
+        dump_id: source.id,
+        expires_at_ms: source.expires_at_ms,
+      }),
       PersistedTriggerUploadSourceKindRecord::RemoteDeviceCommand => {
         Self::RemoteDeviceCommand(DeviceCommandUploadMetadata {
           command_id: source.id,
@@ -584,6 +636,67 @@ impl PendingTriggerUploadsStore {
     self.persist(&uploads).await?;
     inner.uploads = uploads;
     Ok(())
+  }
+
+  pub async fn attach_group(
+    &self,
+    upload_id: &str,
+    buffer_id: &str,
+    grant: GroupUploadGrant,
+  ) -> anyhow::Result<bool> {
+    let mut inner = self.inner.lock().await;
+    self.ensure_loaded(&mut inner).await;
+    let mut uploads = inner.uploads.clone();
+    let Some(buffer) = uploads
+      .iter_mut()
+      .find(|upload| upload.id == upload_id)
+      .and_then(|upload| {
+        upload
+          .buffers
+          .iter_mut()
+          .find(|buffer| buffer.buffer_id == buffer_id)
+      })
+    else {
+      return Ok(false);
+    };
+    if !buffer
+      .attached_groups
+      .iter()
+      .any(|existing| existing.dump_id == grant.dump_id)
+    {
+      buffer.attached_groups.push(grant);
+      self.persist(&uploads).await?;
+      inner.uploads = uploads;
+    }
+    Ok(true)
+  }
+
+  pub async fn mark_group_flush_completed(&self, id: &str) {
+    self
+      .mutate(|uploads| {
+        if let Some(upload) = uploads.iter_mut().find(|upload| upload.id == id) {
+          upload.lifecycle = PersistedTriggerUploadLifecycle::Completed;
+        }
+      })
+      .await;
+  }
+
+  pub async fn prune_expired_completed_groups(&self, now_ms: i64) {
+    let mut inner = self.inner.lock().await;
+    self.ensure_loaded(&mut inner).await;
+    let previous_len = inner.uploads.len();
+    inner.uploads.retain(|upload| {
+      !matches!(&upload.source, PersistedTriggerUploadSource::RecordGroup(grant)
+        if grant.expires_at_ms <= now_ms
+          && upload.lifecycle == PersistedTriggerUploadLifecycle::Completed
+          && upload.buffers.iter().all(|buffer| buffer.attached_groups.iter()
+            .all(|attached| attached.expires_at_ms <= now_ms)))
+    });
+    if inner.uploads.len() != previous_len
+      && let Err(error) = self.persist(&inner.uploads).await
+    {
+      log::warn!("failed to prune expired group recordings: {error}");
+    }
   }
 
   pub async fn remove(&self, id: &str) {
@@ -688,7 +801,13 @@ impl PendingTriggerUploadsStore {
       .mutate(|uploads| {
         let mut index = 0;
         while index < uploads.len() {
-          if uploads[index].id == current_upload_id {
+          if uploads[index].id == current_upload_id
+            || (uploads[index].lifecycle == PersistedTriggerUploadLifecycle::Completed
+              && matches!(
+                uploads[index].source,
+                PersistedTriggerUploadSource::RecordGroup(_)
+              ))
+          {
             index += 1;
             continue;
           }

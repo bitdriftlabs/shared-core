@@ -28,7 +28,7 @@ use crate::workflow::{
 use crate::{engine_assert_active_run_traversals, engine_assert_active_runs};
 use assert_matches::assert_matches;
 use bd_api::TriggerUploadStreaming;
-use bd_api::upload::IntentDecision;
+use bd_api::upload::{GroupUploadGrant, IntentDecision};
 use bd_client_stats_store::Collector;
 use bd_client_stats_store::test::StatsHelper;
 use bd_error_reporter::reporter::{Reporter, UnexpectedErrorHandler};
@@ -188,6 +188,62 @@ fn message_matcher(message: &str) -> LogMatcher {
     })),
     ..Default::default()
   }
+}
+
+#[tokio::test]
+async fn group_streaming_attributes_normal_continuous_batches_until_each_action_ends() {
+  use bd_runtime::runtime::session_capture::StreamingLogCount;
+
+  let setup = Setup::new();
+  setup
+    .runtime
+    .update_snapshot(make_update(
+      vec![(StreamingLogCount::path(), ValueKind::Int(2))],
+      "group".to_string(),
+    ))
+    .await
+    .unwrap();
+  let state = Arc::new(ProcessLocalPendingFlushState::default());
+  let config = WorkflowsEngineConfig::new(
+    WorkflowsConfiguration::new_with_workflow_configurations(vec![]),
+    TinySet::from(["trigger".into()]),
+    TinySet::from(["continuous".into()]),
+  );
+  let a = GroupUploadGrant::from_dump_id(uuid::Uuid::new_v4().to_string()).unwrap();
+  let b = GroupUploadGrant::from_dump_id(uuid::Uuid::new_v4().to_string()).unwrap();
+  let mut engine = setup
+    .make_workflows_engine_with_flush_completion_tracker(config.clone(), state.clone())
+    .await;
+  engine.start_group_streaming(a.clone(), BTreeSet::new(), "foo_session");
+  engine.log_destination_buffer_ids = TinySet::from(["continuous".into()]);
+  engine.process_log(TestLog::new("an ordinary log"));
+  assert_eq!(
+    state.streaming_dump_ids("continuous"),
+    std::slice::from_ref(&a.dump_id)
+  );
+  engine.start_group_streaming(b.clone(), BTreeSet::new(), "foo_session");
+  let mut both = [a.dump_id.clone(), b.dump_id.clone()];
+  both.sort_unstable();
+  assert_eq!(state.streaming_dump_ids("continuous"), both);
+  assert_eq!(state.streaming_dump_ids("other buffer"), [] as [String; 0]);
+
+  engine.maybe_persist(true).await;
+  drop(engine);
+  let mut engine = setup
+    .make_workflows_engine_with_flush_completion_tracker(config, state.clone())
+    .await;
+  assert_eq!(state.streaming_dump_ids("continuous"), both);
+  engine.log_destination_buffer_ids = TinySet::from(["trigger".into()]);
+  assert_eq!(
+    engine
+      .process_log(TestLog::new("rerouted log"))
+      .log_destination_buffer_ids
+      .as_ref(),
+    &TinySet::from(["continuous".into()])
+  );
+  assert_eq!(state.streaming_dump_ids("continuous"), [b.dump_id]);
+  engine.process_log(TestLog::new("new session").with_session("other"));
+  assert_eq!(state.streaming_dump_ids("continuous"), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -2798,6 +2854,7 @@ async fn engine_processing_log() {
       triggered_flush_buffers_action_ids: BTreeSet::from([Cow::Owned(
         FlushBufferId::WorkflowActionId("foo_action_id".into())
       ),]),
+      group_trigger_buffers: TinySet::default(),
       triggered_flushes_buffer_ids: TinySet::from(["foo_buffer_id".into()]),
       is_tracing_active: false,
       workflow_debug_state: vec![],
@@ -3239,6 +3296,7 @@ async fn log_without_destination() {
       triggered_flush_buffers_action_ids: BTreeSet::from([Cow::Owned(
         FlushBufferId::WorkflowActionId("action".into())
       ),]),
+      group_trigger_buffers: TinySet::default(),
       triggered_flushes_buffer_ids: TinySet::from(["trigger_buffer_id".into()]),
       is_tracing_active: false,
       workflow_debug_state: vec![],

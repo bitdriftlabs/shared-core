@@ -35,6 +35,7 @@ pub const TRIGGER_UPLOAD_ARTIFACTS_DIRECTORY: &str = "trigger_upload_artifacts";
 pub struct PersistedTriggerUploadArtifactBatch {
   pub upload_uuid: String,
   pub logs: Vec<Vec<u8>>,
+  pub dump_ids: Vec<String>,
   pub workflow_attachments: Vec<WorkflowAttachmentReference>,
 }
 
@@ -103,16 +104,29 @@ impl TriggerUploadArtifactStore {
     self.stage_batch_with_attachments(logs, Vec::new()).await
   }
 
+  #[cfg(test)]
   pub async fn stage_batch_with_attachments(
     &self,
     logs: Vec<Vec<u8>>,
     workflow_attachments: Vec<WorkflowAttachmentReference>,
+  ) -> anyhow::Result<PersistedTriggerUploadArtifactBatch> {
+    self
+      .stage_group_batch(logs, workflow_attachments, Vec::new())
+      .await
+  }
+
+  pub async fn stage_group_batch(
+    &self,
+    logs: Vec<Vec<u8>>,
+    workflow_attachments: Vec<WorkflowAttachmentReference>,
+    dump_ids: Vec<String>,
   ) -> anyhow::Result<PersistedTriggerUploadArtifactBatch> {
     // Staging is the durable handoff point between the live ring buffer and restart-safe replay.
     // The consumer writes the batch here before advancing the live buffer cursor.
     let batch = PersistedTriggerUploadArtifactBatch {
       upload_uuid: TrackedLogBatch::upload_uuid(),
       logs,
+      dump_ids,
       workflow_attachments,
     };
 
@@ -250,6 +264,8 @@ struct PersistedTriggerUploadArtifactBatchRecord {
   logs: Vec<PersistedTriggerUploadArtifactLog>,
   #[field(id = 3)]
   workflow_attachments: Vec<WorkflowAttachmentReferenceRecord>,
+  #[field(id = 4)]
+  dump_ids: Vec<String>,
 }
 
 #[proto_serializable]
@@ -265,6 +281,7 @@ impl From<PersistedTriggerUploadArtifactBatchRecord> for PersistedTriggerUploadA
   fn from(batch: PersistedTriggerUploadArtifactBatchRecord) -> Self {
     Self {
       upload_uuid: batch.upload_uuid,
+      dump_ids: batch.dump_ids,
       logs: batch.logs.into_iter().map(|log| log.data).collect(),
       workflow_attachments: batch
         .workflow_attachments
@@ -282,6 +299,7 @@ impl From<PersistedTriggerUploadArtifactBatch> for PersistedTriggerUploadArtifac
   fn from(batch: PersistedTriggerUploadArtifactBatch) -> Self {
     Self {
       upload_uuid: batch.upload_uuid,
+      dump_ids: batch.dump_ids,
       logs: batch
         .logs
         .into_iter()

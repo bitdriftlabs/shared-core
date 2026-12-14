@@ -163,6 +163,7 @@ async fn mark_uploading_updates_lifecycle_without_replacing_other_fields() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromBuffer,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: Some(PersistedTriggerUploadStreaming {
         destination_buffer_ids: vec!["stream".to_string()],
@@ -203,6 +204,7 @@ async fn record_uploaded_chunk_updates_per_buffer_progress() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 1,
         uploaded_logs_count: 3,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,

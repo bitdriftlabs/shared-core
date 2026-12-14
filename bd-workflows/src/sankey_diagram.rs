@@ -189,7 +189,7 @@ impl Processor {
         self.stats.intent_completion_uploads.inc();
         self.upload_sankey_path(sankey_path).await;
       },
-      IntentDecision::Drop => {
+      IntentDecision::Drop | IntentDecision::RecordGroup(_) => {
         log::debug!(
           "sankey path upload intent rejected, drop: {:?}",
           decision_response.uuid

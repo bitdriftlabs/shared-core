@@ -1377,6 +1377,7 @@ async fn trigger_upload_is_persisted_until_completion() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -1470,6 +1471,7 @@ async fn assert_in_flight_trigger_upload_replays(prefix_still_in_ring: bool) {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -1546,6 +1548,7 @@ async fn queued_trigger_upload_artifact_prefix_is_deduped_against_buffer_on_rest
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromBuffer,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromBuffer,
@@ -1635,6 +1638,7 @@ async fn recovered_trigger_upload_only_discards_matching_buffer_prefix_on_restar
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -1814,6 +1818,7 @@ async fn new_trigger_upload_prunes_stale_state_for_same_buffer() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 1,
         uploaded_logs_count: 1,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -1868,6 +1873,7 @@ async fn new_trigger_upload_prunes_stale_state_for_same_buffer() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -1908,6 +1914,7 @@ async fn new_trigger_upload_prunes_only_overlapping_buffer_from_older_upload() {
           lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
           uploaded_batches_count: 1,
           uploaded_logs_count: 1,
+          attached_groups: Vec::new(),
         },
         PersistedTriggerUploadBufferProgress::new("other".to_string()),
       ],
@@ -1975,6 +1982,7 @@ async fn new_trigger_upload_prunes_only_overlapping_buffer_from_older_upload() {
           lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
           uploaded_batches_count: 0,
           uploaded_logs_count: 0,
+          attached_groups: Vec::new(),
         }],
         streaming: None,
         lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -2083,6 +2091,7 @@ async fn pruning_last_buffer_marks_old_flush_completed() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 1,
         uploaded_logs_count: 1,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -2185,6 +2194,7 @@ async fn recovery_prefers_newest_persisted_upload_for_same_buffer() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 1,
         uploaded_logs_count: 1,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -2219,6 +2229,7 @@ async fn recovery_prefers_newest_persisted_upload_for_same_buffer() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 1,
         uploaded_logs_count: 1,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -2561,6 +2572,7 @@ async fn queued_device_command_artifact_is_deduped_against_buffer_on_restart() {
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromBuffer,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromBuffer,
@@ -3302,6 +3314,7 @@ async fn recovered_trigger_batch_without_its_table_uploads_without_field_sets() 
         lifecycle: PersistedTriggerUploadBufferLifecycle::UploadingFromArtifact,
         uploaded_batches_count: 0,
         uploaded_logs_count: 0,
+        attached_groups: Vec::new(),
       }],
       streaming: None,
       lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
@@ -3379,4 +3392,87 @@ async fn recovered_batch_field_sets_resolve_once_per_version() {
       .get(),
     0
   );
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_recovery_preserves_staged_membership_and_attaches_to_unread_logs() {
+  use bd_api::upload::GroupUploadGrant;
+
+  let directory = TempDir::with_prefix("group-upload").unwrap();
+  let now = super::group_now();
+  let first = GroupUploadGrant {
+    dump_id: uuid::Uuid::new_v4().to_string(),
+    expires_at_ms: now + 60_000,
+  };
+  let second = GroupUploadGrant {
+    dump_id: uuid::Uuid::new_v4().to_string(),
+    ..first.clone()
+  };
+  let mut progress = PersistedTriggerUploadBufferProgress::new("buffer".into());
+  progress.attached_groups.push(second.clone());
+  let registry = PendingTriggerUploadsStore::new(directory.path());
+  registry
+    .upsert_durably(PersistedTriggerUpload {
+      id: first.dump_id.clone(),
+      source: PersistedTriggerUploadSource::RecordGroup(first.clone()),
+      request_trigger_uuid: None,
+      session_id: "session".into(),
+      buffers: vec![progress],
+      streaming: None,
+      lifecycle: PersistedTriggerUploadLifecycle::UploadingFromArtifact,
+    })
+    .await
+    .unwrap();
+  let store = TriggerUploadArtifactStore::new(
+    directory.path().join("state/logger"),
+    &first.dump_id,
+    "buffer",
+  );
+  let original = store
+    .stage_group_batch(
+      vec![make_test_log(time::OffsetDateTime::UNIX_EPOCH)],
+      vec![],
+      vec![first.dump_id.clone()],
+    )
+    .await
+    .unwrap();
+  let (buffer, mut producer) = create_trigger_buffer(&directory.path().join("buffer")).await;
+  // The previous process staged the batch but didn't yet advance the buffer. A normal
+  // flush could rebuild it; a group flush must keep the saved UUID and membership.
+  producer
+    .write(&make_test_log(time::OffsetDateTime::UNIX_EPOCH))
+    .unwrap();
+  let second_log = make_test_log(time::OffsetDateTime::now_utc());
+  producer.write(&second_log).unwrap();
+
+  let mut setup = SetupMultiConsumer::new_with_state(1, 1000, directory).await;
+  setup.add_trigger_buffer("buffer", buffer).await;
+  setup.sync_trigger_buffer_config(&["buffer"]).await;
+  let mut seen_ids = Vec::new();
+  for _ in 0 .. 2 {
+    let batch = tokio::time::timeout(std::time::Duration::from_secs(5), setup.next_upload())
+      .await
+      .unwrap_or_else(|_| panic!("missing recovered group batch {}", seen_ids.len() + 1));
+    let request = batch.payload.log_upload();
+    assert_eq!(request.trigger_uuids, [] as [String; 0]);
+    seen_ids.push(request.dump_ids.clone());
+    if seen_ids.len() == 1 {
+      assert_eq!(batch.uuid, original.upload_uuid);
+    }
+    batch
+      .response_tx
+      .send(UploadResponse {
+        success: true,
+        uuid: batch.uuid,
+      })
+      .unwrap();
+  }
+  assert_eq!(
+    seen_ids,
+    vec![
+      vec![first.dump_id.clone()],
+      vec![first.dump_id, second.dump_id]
+    ]
+  );
+  setup.shutdown().await;
 }

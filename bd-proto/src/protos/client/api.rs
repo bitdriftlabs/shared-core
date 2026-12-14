@@ -2829,6 +2829,9 @@ pub mod log_upload_intent_response {
     // @@protoc_insertion_point(message:bitdrift_public.protobuf.client.v1.LogUploadIntentResponse.UploadImmediately)
     #[derive(PartialEq,Clone,Default,Debug)]
     pub struct UploadImmediately {
+        // message fields
+        // @@protoc_insertion_point(field:bitdrift_public.protobuf.client.v1.LogUploadIntentResponse.UploadImmediately.dump_id)
+        pub dump_id: ::std::option::Option<::std::string::String>,
         // special fields
         // @@protoc_insertion_point(special_field:bitdrift_public.protobuf.client.v1.LogUploadIntentResponse.UploadImmediately.special_fields)
         pub special_fields: ::protobuf::SpecialFields,
@@ -2846,8 +2849,13 @@ pub mod log_upload_intent_response {
         }
 
         pub(in super) fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
-            let mut fields = ::std::vec::Vec::with_capacity(0);
+            let mut fields = ::std::vec::Vec::with_capacity(1);
             let mut oneofs = ::std::vec::Vec::with_capacity(0);
+            fields.push(::protobuf::reflect::rt::v2::make_option_accessor::<_, _>(
+                "dump_id",
+                |m: &UploadImmediately| { &m.dump_id },
+                |m: &mut UploadImmediately| { &mut m.dump_id },
+            ));
             ::protobuf::reflect::GeneratedMessageDescriptorData::new_2::<UploadImmediately>(
                 "LogUploadIntentResponse.UploadImmediately",
                 fields,
@@ -2866,6 +2874,9 @@ pub mod log_upload_intent_response {
         fn merge_from(&mut self, is: &mut ::protobuf::CodedInputStream<'_>) -> ::protobuf::Result<()> {
             while let Some(tag) = is.read_raw_tag_or_eof()? {
                 match tag {
+                    10 => {
+                        self.dump_id = ::std::option::Option::Some(is.read_string()?);
+                    },
                     tag => {
                         ::protobuf::rt::read_unknown_or_skip_group(tag, is, self.special_fields.mut_unknown_fields())?;
                     },
@@ -2878,12 +2889,18 @@ pub mod log_upload_intent_response {
         #[allow(unused_variables)]
         fn compute_size(&self) -> u64 {
             let mut my_size = 0;
+            if let Some(v) = self.dump_id.as_ref() {
+                my_size += ::protobuf::rt::string_size(1, &v);
+            }
             my_size += ::protobuf::rt::unknown_fields_size(self.special_fields.unknown_fields());
             self.special_fields.cached_size().set(my_size as u32);
             my_size
         }
 
         fn write_to_with_cached_sizes(&self, os: &mut ::protobuf::CodedOutputStream<'_>) -> ::protobuf::Result<()> {
+            if let Some(v) = self.dump_id.as_ref() {
+                os.write_string(1, v)?;
+            }
             os.write_unknown_fields(self.special_fields.unknown_fields())?;
             ::std::result::Result::Ok(())
         }
@@ -2901,11 +2918,13 @@ pub mod log_upload_intent_response {
         }
 
         fn clear(&mut self) {
+            self.dump_id = ::std::option::Option::None;
             self.special_fields.clear();
         }
 
         fn default_instance() -> &'static UploadImmediately {
             static instance: UploadImmediately = UploadImmediately {
+                dump_id: ::std::option::Option::None,
                 special_fields: ::protobuf::SpecialFields::new(),
             };
             &instance
@@ -3053,6 +3072,8 @@ pub struct LogUploadRequest {
     pub command_id: ::std::option::Option<::std::string::String>,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.client.v1.LogUploadRequest.field_sets)
     pub field_sets: ::std::vec::Vec<FieldSet>,
+    // @@protoc_insertion_point(field:bitdrift_public.protobuf.client.v1.LogUploadRequest.dump_ids)
+    pub dump_ids: ::std::vec::Vec<::std::string::String>,
     // special fields
     // @@protoc_insertion_point(special_field:bitdrift_public.protobuf.client.v1.LogUploadRequest.special_fields)
     pub special_fields: ::protobuf::SpecialFields,
@@ -3070,7 +3091,7 @@ impl LogUploadRequest {
     }
 
     fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
-        let mut fields = ::std::vec::Vec::with_capacity(8);
+        let mut fields = ::std::vec::Vec::with_capacity(9);
         let mut oneofs = ::std::vec::Vec::with_capacity(0);
         fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
             "upload_uuid",
@@ -3111,6 +3132,11 @@ impl LogUploadRequest {
             "field_sets",
             |m: &LogUploadRequest| { &m.field_sets },
             |m: &mut LogUploadRequest| { &mut m.field_sets },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "dump_ids",
+            |m: &LogUploadRequest| { &m.dump_ids },
+            |m: &mut LogUploadRequest| { &mut m.dump_ids },
         ));
         ::protobuf::reflect::GeneratedMessageDescriptorData::new_2::<LogUploadRequest>(
             "LogUploadRequest",
@@ -3154,6 +3180,9 @@ impl ::protobuf::Message for LogUploadRequest {
                 74 => {
                     self.field_sets.push(is.read_message()?);
                 },
+                82 => {
+                    self.dump_ids.push(is.read_string()?);
+                },
                 tag => {
                     ::protobuf::rt::read_unknown_or_skip_group(tag, is, self.special_fields.mut_unknown_fields())?;
                 },
@@ -3191,6 +3220,9 @@ impl ::protobuf::Message for LogUploadRequest {
             let len = value.compute_size();
             my_size += 1 + ::protobuf::rt::compute_raw_varint64_size(len) + len;
         };
+        for value in &self.dump_ids {
+            my_size += ::protobuf::rt::string_size(10, &value);
+        };
         my_size += ::protobuf::rt::unknown_fields_size(self.special_fields.unknown_fields());
         self.special_fields.cached_size().set(my_size as u32);
         my_size
@@ -3221,6 +3253,9 @@ impl ::protobuf::Message for LogUploadRequest {
         for v in &self.field_sets {
             ::protobuf::rt::write_message_field_with_cached_size(9, v, os)?;
         };
+        for v in &self.dump_ids {
+            os.write_string(10, &v)?;
+        };
         os.write_unknown_fields(self.special_fields.unknown_fields())?;
         ::std::result::Result::Ok(())
     }
@@ -3246,6 +3281,7 @@ impl ::protobuf::Message for LogUploadRequest {
         self.ackless = false;
         self.command_id = ::std::option::Option::None;
         self.field_sets.clear();
+        self.dump_ids.clear();
         self.special_fields.clear();
     }
 
@@ -3259,6 +3295,7 @@ impl ::protobuf::Message for LogUploadRequest {
             ackless: false,
             command_id: ::std::option::Option::None,
             field_sets: ::std::vec::Vec::new(),
+            dump_ids: ::std::vec::Vec::new(),
             special_fields: ::protobuf::SpecialFields::new(),
         };
         &instance
@@ -9693,6 +9730,8 @@ pub struct FlushBuffers {
     pub buffer_id_list: ::std::vec::Vec<::std::string::String>,
     // @@protoc_insertion_point(field:bitdrift_public.protobuf.client.v1.FlushBuffers.streaming)
     pub streaming: ::protobuf::MessageField<super::workflow::workflow::action::action_flush_buffers::Streaming>,
+    // @@protoc_insertion_point(field:bitdrift_public.protobuf.client.v1.FlushBuffers.dump_id)
+    pub dump_id: ::std::option::Option<::std::string::String>,
     // special fields
     // @@protoc_insertion_point(special_field:bitdrift_public.protobuf.client.v1.FlushBuffers.special_fields)
     pub special_fields: ::protobuf::SpecialFields,
@@ -9710,7 +9749,7 @@ impl FlushBuffers {
     }
 
     fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
-        let mut fields = ::std::vec::Vec::with_capacity(2);
+        let mut fields = ::std::vec::Vec::with_capacity(3);
         let mut oneofs = ::std::vec::Vec::with_capacity(0);
         fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
             "buffer_id_list",
@@ -9721,6 +9760,11 @@ impl FlushBuffers {
             "streaming",
             |m: &FlushBuffers| { &m.streaming },
             |m: &mut FlushBuffers| { &mut m.streaming },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_option_accessor::<_, _>(
+            "dump_id",
+            |m: &FlushBuffers| { &m.dump_id },
+            |m: &mut FlushBuffers| { &mut m.dump_id },
         ));
         ::protobuf::reflect::GeneratedMessageDescriptorData::new_2::<FlushBuffers>(
             "FlushBuffers",
@@ -9746,6 +9790,9 @@ impl ::protobuf::Message for FlushBuffers {
                 18 => {
                     ::protobuf::rt::read_singular_message_into_field(is, &mut self.streaming)?;
                 },
+                26 => {
+                    self.dump_id = ::std::option::Option::Some(is.read_string()?);
+                },
                 tag => {
                     ::protobuf::rt::read_unknown_or_skip_group(tag, is, self.special_fields.mut_unknown_fields())?;
                 },
@@ -9765,6 +9812,9 @@ impl ::protobuf::Message for FlushBuffers {
             let len = v.compute_size();
             my_size += 1 + ::protobuf::rt::compute_raw_varint64_size(len) + len;
         }
+        if let Some(v) = self.dump_id.as_ref() {
+            my_size += ::protobuf::rt::string_size(3, &v);
+        }
         my_size += ::protobuf::rt::unknown_fields_size(self.special_fields.unknown_fields());
         self.special_fields.cached_size().set(my_size as u32);
         my_size
@@ -9776,6 +9826,9 @@ impl ::protobuf::Message for FlushBuffers {
         };
         if let Some(v) = self.streaming.as_ref() {
             ::protobuf::rt::write_message_field_with_cached_size(2, v, os)?;
+        }
+        if let Some(v) = self.dump_id.as_ref() {
+            os.write_string(3, v)?;
         }
         os.write_unknown_fields(self.special_fields.unknown_fields())?;
         ::std::result::Result::Ok(())
@@ -9796,6 +9849,7 @@ impl ::protobuf::Message for FlushBuffers {
     fn clear(&mut self) {
         self.buffer_id_list.clear();
         self.streaming.clear();
+        self.dump_id = ::std::option::Option::None;
         self.special_fields.clear();
     }
 
@@ -9803,6 +9857,7 @@ impl ::protobuf::Message for FlushBuffers {
         static instance: FlushBuffers = FlushBuffers {
             buffer_id_list: ::std::vec::Vec::new(),
             streaming: ::protobuf::MessageField::none(),
+            dump_id: ::std::option::Option::None,
             special_fields: ::protobuf::SpecialFields::new(),
         };
         &instance
@@ -14667,25 +14722,28 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     tSessionCaptureH\0R\x16explicitSessionCapture\x1aF\n\x14WorkflowActionUp\
     load\x12.\n\x13workflow_action_ids\x18\x01\x20\x03(\tR\x11workflowAction\
     Ids\x1a1\n\x16ExplicitSessionCapture\x12\x17\n\x02id\x18\x01\x20\x01(\tR\
-    \x02idB\x07\xfaB\x04r\x02\x10\x01B\r\n\x0bintent_type\"\xbb\x02\n\x17Log\
+    \x02idB\x07\xfaB\x04r\x02\x10\x01B\r\n\x0bintent_type\"\xef\x02\n\x17Log\
     UploadIntentResponse\x12\x1f\n\x0bintent_uuid\x18\x01\x20\x01(\tR\ninten\
     tUuid\x12~\n\x12upload_immediately\x18\x02\x20\x01(\x0b2M.bitdrift_publi\
     c.protobuf.client.v1.LogUploadIntentResponse.UploadImmediatelyH\0R\x11up\
     loadImmediately\x12V\n\x04drop\x18\x03\x20\x01(\x0b2@.bitdrift_public.pr\
-    otobuf.client.v1.LogUploadIntentResponse.DropH\0R\x04drop\x1a\x13\n\x11U\
-    ploadImmediately\x1a\x06\n\x04DropB\n\n\x08decision\"\x84\x03\n\x10LogUp\
-    loadRequest\x12(\n\x0bupload_uuid\x18\x01\x20\x01(\tR\nuploadUuidB\x07\
-    \xfaB\x04r\x02\x10\x01\x124\n\x16legacy_flatbuffer_logs\x18\x02\x20\x03(\
-    \x0cR\x14legacyFlatbufferLogs\x12\x1d\n\nproto_logs\x18\x05\x20\x03(\x0c\
-    R\tprotoLogs\x12(\n\x0bbuffer_uuid\x18\x03\x20\x01(\tR\nbufferUuidB\x07\
-    \xfaB\x04r\x02\x10\x01\x12#\n\rtrigger_uuids\x18\x06\x20\x03(\tR\x0ctrig\
-    gerUuids\x12\x18\n\x07ackless\x18\x04\x20\x01(\x08R\x07ackless\x12,\n\nc\
-    ommand_id\x18\x08\x20\x01(\tH\0R\tcommandIdB\x08\xfaB\x05r\x03\xb0\x01\
-    \x01\x88\x01\x01\x12K\n\nfield_sets\x18\t\x20\x03(\x0b2,.bitdrift_public\
-    .protobuf.client.v1.FieldSetR\tfieldSetsB\r\n\x0b_command_id\"l\n\x08Fie\
-    ldSet\x12\x18\n\x07version\x18\x01\x20\x01(\x04R\x07version\x12F\n\x06fi\
-    elds\x18\x02\x20\x03(\x0b2..bitdrift_public.protobuf.logging.v1.Log.Fiel\
-    dR\x06fields\",\n\x0bPingRequest\x12\x1d\n\nsleep_mode\x18\x01\x20\x01(\
+    otobuf.client.v1.LogUploadIntentResponse.DropH\0R\x04drop\x1aG\n\x11Uplo\
+    adImmediately\x12&\n\x07dump_id\x18\x01\x20\x01(\tH\0R\x06dumpIdB\x08\
+    \xfaB\x05r\x03\xb0\x01\x01\x88\x01\x01B\n\n\x08_dump_id\x1a\x06\n\x04Dro\
+    pB\n\n\x08decision\"\xb0\x03\n\x10LogUploadRequest\x12(\n\x0bupload_uuid\
+    \x18\x01\x20\x01(\tR\nuploadUuidB\x07\xfaB\x04r\x02\x10\x01\x124\n\x16le\
+    gacy_flatbuffer_logs\x18\x02\x20\x03(\x0cR\x14legacyFlatbufferLogs\x12\
+    \x1d\n\nproto_logs\x18\x05\x20\x03(\x0cR\tprotoLogs\x12(\n\x0bbuffer_uui\
+    d\x18\x03\x20\x01(\tR\nbufferUuidB\x07\xfaB\x04r\x02\x10\x01\x12#\n\rtri\
+    gger_uuids\x18\x06\x20\x03(\tR\x0ctriggerUuids\x12\x18\n\x07ackless\x18\
+    \x04\x20\x01(\x08R\x07ackless\x12,\n\ncommand_id\x18\x08\x20\x01(\tH\0R\
+    \tcommandIdB\x08\xfaB\x05r\x03\xb0\x01\x01\x88\x01\x01\x12K\n\nfield_set\
+    s\x18\t\x20\x03(\x0b2,.bitdrift_public.protobuf.client.v1.FieldSetR\tfie\
+    ldSets\x12*\n\x08dump_ids\x18\n\x20\x03(\tR\x07dumpIdsB\x0f\xfaB\x0c\x92\
+    \x01\t\x10\x05\"\x05r\x03\xb0\x01\x01B\r\n\x0b_command_id\"l\n\x08FieldS\
+    et\x12\x18\n\x07version\x18\x01\x20\x01(\x04R\x07version\x12F\n\x06field\
+    s\x18\x02\x20\x03(\x0b2..bitdrift_public.protobuf.logging.v1.Log.FieldR\
+    \x06fields\",\n\x0bPingRequest\x12\x1d\n\nsleep_mode\x18\x01\x20\x01(\
     \x08R\tsleepMode\"\xfc\x01\n\x16ConfigurationUpdateAck\x12;\n\x1alast_ap\
     plied_version_nonce\x18\x01\x20\x01(\tR\x17lastAppliedVersionNonce\x12S\
     \n\x04nack\x18\x02\x20\x01(\x0b2?.bitdrift_public.protobuf.client.v1.Con\
@@ -14865,122 +14923,123 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     ient.v1.RuntimeR\x07runtime\"\xa7\x01\n\rErrorShutdown\x12\x1f\n\x0bgrpc\
     _status\x18\x01\x20\x01(\x05R\ngrpcStatus\x12!\n\x0cgrpc_message\x18\x02\
     \x20\x01(\tR\x0bgrpcMessage\x12R\n\x0crate_limited\x18\x03\x20\x01(\x0b2\
-    /.bitdrift_public.protobuf.client.v1.RateLimitedR\x0brateLimited\"\xa6\
+    /.bitdrift_public.protobuf.client.v1.RateLimitedR\x0brateLimited\"\xda\
     \x01\n\x0cFlushBuffers\x12$\n\x0ebuffer_id_list\x18\x01\x20\x03(\tR\x0cb\
     ufferIdList\x12p\n\tstreaming\x18\x02\x20\x01(\x0b2R.bitdrift_public.pro\
     tobuf.workflow.v1.Workflow.Action.ActionFlushBuffers.StreamingR\tstreami\
-    ng\"\xdb\x02\n\x1aDeviceCommandResultContext\x12l\n\x06fields\x18\x01\
-    \x20\x03(\x0b2J.bitdrift_public.protobuf.client.v1.DeviceCommandResultCo\
-    ntext.FieldsEntryR\x06fieldsB\x08\xfaB\x05\x9a\x01\x02\x10d\x12i\n\x15bu\
-    ffer_dump_summaries\x18\x02\x20\x03(\x0b25.bitdrift_public.protobuf.clie\
-    nt.v1.BufferDumpSummaryR\x13bufferDumpSummaries\x1ad\n\x0bFieldsEntry\
-    \x12\x10\n\x03key\x18\x01\x20\x01(\tR\x03key\x12?\n\x05value\x18\x02\x20\
-    \x01(\x0b2).bitdrift_public.protobuf.logging.v1.DataR\x05value:\x028\x01\
-    \"\xe2\x02\n\x11BufferDumpSummary\x12\x1b\n\tbuffer_id\x18\x01\x20\x01(\
-    \tR\x08bufferId\x12B\n\x0flast_drained_at\x18\x02\x20\x01(\x0b2\x1a.goog\
-    le.protobuf.TimestampR\rlastDrainedAt\x12S\n$records_overwritten_since_l\
-    ast_drain\x18\x03\x20\x01(\x04H\0R\x20recordsOverwrittenSinceLastDrain\
-    \x88\x01\x01\x12J\n\x1fredirected_to_continuous_upload\x18\x04\x20\x01(\
-    \x08H\x01R\x1credirectedToContinuousUpload\x88\x01\x01B'\n%_records_over\
-    written_since_last_drainB\"\n\x20_redirected_to_continuous_upload\"\x9f\
-    \x0b\n\x13DeviceCommandUpdate\x12'\n\ncommand_id\x18\x01\x20\x01(\tR\tco\
-    mmandIdB\x08\xfaB\x05r\x03\xb0\x01\x01\x124\n\x16update_sequence_number\
-    \x18\x02\x20\x01(\x04R\x14updateSequenceNumber\x12^\n\x08accepted\x18\
-    \x03\x20\x01(\x0b2@.bitdrift_public.protobuf.client.v1.DeviceCommandUpda\
-    te.AcceptedH\0R\x08accepted\x12a\n\tcompleted\x18\x04\x20\x01(\x0b2A.bit\
-    drift_public.protobuf.client.v1.DeviceCommandUpdate.CompletedH\0R\tcompl\
-    eted\x12X\n\x06failed\x18\x05\x20\x01(\x0b2>.bitdrift_public.protobuf.cl\
-    ient.v1.DeviceCommandUpdate.FailedH\0R\x06failed\x1aT\n\x08Accepted\x121\
-    \n\x12total_result_bytes\x18\x01\x20\x01(\x04H\0R\x10totalResultBytes\
-    \x88\x01\x01B\x15\n\x13_total_result_bytes\x1a\xfa\x05\n\tCompleted\x12)\
-    \n\x10output_truncated\x18\x01\x20\x01(\x08R\x0foutputTruncated\x12X\n\
-    \x07context\x18\x02\x20\x01(\x0b2>.bitdrift_public.protobuf.client.v1.De\
-    viceCommandResultContextR\x07context\x12l\n\nattachment\x18\x03\x20\x01(\
-    \x0b2L.bitdrift_public.protobuf.client.v1.DeviceCommandUpdate.Completed.\
-    AttachmentR\nattachment\x1a\xf9\x03\n\nAttachment\x12g\n\x04none\x18\x01\
-    \x20\x01(\x0b2Q.bitdrift_public.protobuf.client.v1.DeviceCommandUpdate.C\
-    ompleted.Attachment.NoneH\0R\x04none\x12s\n\x08artifact\x18\x02\x20\x01(\
-    \x0b2U.bitdrift_public.protobuf.client.v1.DeviceCommandUpdate.Completed.\
-    Attachment.ArtifactH\0R\x08artifact\x12z\n\x0blog_batches\x18\x03\x20\
-    \x01(\x0b2W.bitdrift_public.protobuf.client.v1.DeviceCommandUpdate.Compl\
-    eted.Attachment.LogBatchesH\0R\nlogBatches\x1a\x06\n\x04None\x1a5\n\x08A\
-    rtifact\x12)\n\x0bartifact_id\x18\x01\x20\x01(\tR\nartifactIdB\x08\xfaB\
-    \x05r\x03\xb0\x01\x01\x1a:\n\nLogBatches\x12,\n\x12total_result_bytes\
-    \x18\x01\x20\x01(\x04R\x10totalResultBytesB\x16\n\x0fattachment_type\x12\
-    \x03\xf8B\x01\x1a\xa4\x01\n\x06Failed\x12X\n\x07context\x18\x01\x20\x01(\
-    \x0b2>.bitdrift_public.protobuf.client.v1.DeviceCommandResultContextR\
-    \x07context\x12,\n\x0ffailure_message\x18\x02\x20\x01(\tH\0R\x0efailureM\
-    essage\x88\x01\x01B\x12\n\x10_failure_messageB\x12\n\x0bupdate_type\x12\
-    \x03\xf8B\x01\"\xf0\x02\n\x16DeviceCommandUpdateAck\x12'\n\ncommand_id\
-    \x18\x01\x20\x01(\tR\tcommandIdB\x08\xfaB\x05r\x03\xb0\x01\x01\x124\n\
-    \x16update_sequence_number\x18\x02\x20\x01(\x04R\x14updateSequenceNumber\
-    \x12\x14\n\x05error\x18\x03\x20\x01(\tR\x05error\x12h\n\x0bdisposition\
-    \x18\x04\x20\x01(\x0e2F.bitdrift_public.protobuf.client.v1.DeviceCommand\
-    UpdateAck.DispositionR\x0bdisposition\"w\n\x0bDisposition\x12\x1b\n\x17D\
-    ISPOSITION_UNSPECIFIED\x10\0\x12\x17\n\x13DISPOSITION_APPLIED\x10\x01\
-    \x12\x19\n\x15DISPOSITION_RETRYABLE\x10\x02\x12\x17\n\x13DISPOSITION_RET\
-    IRED\x10\x03\"Z\n\x18SankeyPathUploadResponse\x12(\n\x0bupload_uuid\x18\
-    \x01\x20\x01(\tR\nuploadUuidB\x07\xfaB\x04r\x02\x10\x01\x12\x14\n\x05err\
-    or\x18\x02\x20\x01(\tR\x05error\"\xcb\x02\n\x14SankeyIntentResponse\x12(\
-    \n\x0bintent_uuid\x18\x01\x20\x01(\tR\nintentUuidB\x07\xfaB\x04r\x02\x10\
-    \x01\x12{\n\x12upload_immediately\x18\x03\x20\x01(\x0b2J.bitdrift_public\
-    .protobuf.client.v1.SankeyIntentResponse.UploadImmediatelyH\0R\x11upload\
-    Immediately\x12S\n\x04drop\x18\x04\x20\x01(\x0b2=.bitdrift_public.protob\
-    uf.client.v1.SankeyIntentResponse.DropH\0R\x04drop\x1a\x13\n\x11UploadIm\
-    mediately\x1a\x06\n\x04DropB\n\n\x08decisionJ\x04\x08\x02\x10\x03R\x08de\
-    cision\"\xb5\x08\n\x10DebugDataRequest\x12{\n\x13workflow_debug_data\x18\
-    \x01\x20\x03(\x0b2K.bitdrift_public.protobuf.client.v1.DebugDataRequest.\
-    WorkflowDebugDataEntryR\x11workflowDebugData\x1a\x87\x02\n\x1bWorkflowTr\
-    ansitionDebugData\x12+\n\x10transition_index\x18\x01\x20\x01(\rH\0R\x0ft\
-    ransitionIndex\x12/\n\x12timeout_transition\x18\x02\x20\x01(\x08H\0R\x11\
-    timeoutTransition\x12)\n\x10transition_count\x18\x03\x20\x01(\x04R\x0ftr\
-    ansitionCount\x12L\n\x14last_transition_time\x18\x04\x20\x01(\x0b2\x1a.g\
-    oogle.protobuf.TimestampR\x12lastTransitionTimeB\x11\n\x0ftransition_typ\
-    e\x1a\x8c\x01\n\x16WorkflowStateDebugData\x12r\n\x0btransitions\x18\x01\
-    \x20\x03(\x0b2P.bitdrift_public.protobuf.client.v1.DebugDataRequest.Work\
-    flowTransitionDebugDataR\x0btransitions\x1a\xfb\x02\n\x11WorkflowDebugDa\
-    ta\x12j\n\x06states\x18\x01\x20\x03(\x0b2R.bitdrift_public.protobuf.clie\
-    nt.v1.DebugDataRequest.WorkflowDebugData.StatesEntryR\x06states\x12q\n\
-    \x0bstart_reset\x18\x02\x20\x01(\x0b2P.bitdrift_public.protobuf.client.v\
-    1.DebugDataRequest.WorkflowTransitionDebugDataR\nstartReset\x1a\x86\x01\
-    \n\x0bStatesEntry\x12\x10\n\x03key\x18\x01\x20\x01(\tR\x03key\x12a\n\x05\
-    value\x18\x02\x20\x01(\x0b2K.bitdrift_public.protobuf.client.v1.DebugDat\
-    aRequest.WorkflowStateDebugDataR\x05value:\x028\x01\x1a\x8c\x01\n\x16Wor\
-    kflowDebugDataEntry\x12\x10\n\x03key\x18\x01\x20\x01(\tR\x03key\x12\\\n\
-    \x05value\x18\x02\x20\x01(\x0b2F.bitdrift_public.protobuf.client.v1.Debu\
-    gDataRequest.WorkflowDebugDataR\x05value:\x028\x01\"\x15\n\x13StateUpdat\
-    eResponse\"\xff\x0b\n\x0bApiResponse\x12U\n\thandshake\x18\x01\x20\x01(\
-    \x0b25.bitdrift_public.protobuf.client.v1.HandshakeResponseH\0R\thandsha\
-    ke\x12V\n\nlog_upload\x18\x02\x20\x01(\x0b25.bitdrift_public.protobuf.cl\
-    ient.v1.LogUploadResponseH\0R\tlogUpload\x12i\n\x11log_upload_intent\x18\
-    \x08\x20\x01(\x0b2;.bitdrift_public.protobuf.client.v1.LogUploadIntentRe\
-    sponseH\0R\x0flogUploadIntent\x12\\\n\x0cstats_upload\x18\x07\x20\x01(\
-    \x0b27.bitdrift_public.protobuf.client.v1.StatsUploadResponseH\0R\x0bsta\
-    tsUpload\x12F\n\x04pong\x18\x03\x20\x01(\x0b20.bitdrift_public.protobuf.\
-    client.v1.PongResponseH\0R\x04pong\x12l\n\x14configuration_update\x18\
-    \x04\x20\x01(\x0b27.bitdrift_public.protobuf.client.v1.ConfigurationUpda\
-    teH\0R\x13configurationUpdate\x12Z\n\x0eruntime_update\x18\x05\x20\x01(\
-    \x0b21.bitdrift_public.protobuf.client.v1.RuntimeUpdateH\0R\rruntimeUpda\
-    te\x12Z\n\x0eerror_shutdown\x18\x06\x20\x01(\x0b21.bitdrift_public.proto\
-    buf.client.v1.ErrorShutdownH\0R\rerrorShutdown\x12W\n\rflush_buffers\x18\
-    \t\x20\x01(\x0b20.bitdrift_public.protobuf.client.v1.FlushBuffersH\0R\
-    \x0cflushBuffers\x12r\n\x15sankey_diagram_upload\x18\x0c\x20\x01(\x0b2<.\
-    bitdrift_public.protobuf.client.v1.SankeyPathUploadResponseH\0R\x13sanke\
-    yDiagramUpload\x12p\n\x16sankey_intent_response\x18\r\x20\x01(\x0b28.bit\
-    drift_public.protobuf.client.v1.SankeyIntentResponseH\0R\x14sankeyIntent\
-    Response\x12e\n\x0fartifact_upload\x18\x0e\x20\x01(\x0b2:.bitdrift_publi\
-    c.protobuf.client.v1.UploadArtifactResponseH\0R\x0eartifactUpload\x12k\n\
-    \x0fartifact_intent\x18\x0f\x20\x01(\x0b2@.bitdrift_public.protobuf.clie\
-    nt.v1.UploadArtifactIntentResponseH\0R\x0eartifactIntent\x12\\\n\x0cstat\
-    e_update\x18\x10\x20\x01(\x0b27.bitdrift_public.protobuf.client.v1.State\
-    UpdateResponseH\0R\x0bstateUpdate\x12w\n\x19device_command_update_ack\
-    \x18\x11\x20\x01(\x0b2:.bitdrift_public.protobuf.client.v1.DeviceCommand\
-    UpdateAckH\0R\x16deviceCommandUpdateAckB\x14\n\rresponse_type\x12\x03\
-    \xf8B\x01J\x04\x08\n\x10\x0bJ\x04\x08\x0b\x10\x0c*`\n\x17ArtifactPayload\
-    Encoding\x12!\n\x1dARTIFACT_PAYLOAD_ENCODING_RAW\x10\0\x12\"\n\x1eARTIFA\
-    CT_PAYLOAD_ENCODING_ZLIB\x10\x012x\n\nApiService\x12j\n\x03Mux\x12..bitd\
-    rift_public.protobuf.client.v1.ApiRequest\x1a/.bitdrift_public.protobuf.\
-    client.v1.ApiResponse(\x010\x01b\x06proto3\
+    ng\x12&\n\x07dump_id\x18\x03\x20\x01(\tH\0R\x06dumpIdB\x08\xfaB\x05r\x03\
+    \xb0\x01\x01\x88\x01\x01B\n\n\x08_dump_id\"\xdb\x02\n\x1aDeviceCommandRe\
+    sultContext\x12l\n\x06fields\x18\x01\x20\x03(\x0b2J.bitdrift_public.prot\
+    obuf.client.v1.DeviceCommandResultContext.FieldsEntryR\x06fieldsB\x08\
+    \xfaB\x05\x9a\x01\x02\x10d\x12i\n\x15buffer_dump_summaries\x18\x02\x20\
+    \x03(\x0b25.bitdrift_public.protobuf.client.v1.BufferDumpSummaryR\x13buf\
+    ferDumpSummaries\x1ad\n\x0bFieldsEntry\x12\x10\n\x03key\x18\x01\x20\x01(\
+    \tR\x03key\x12?\n\x05value\x18\x02\x20\x01(\x0b2).bitdrift_public.protob\
+    uf.logging.v1.DataR\x05value:\x028\x01\"\xe2\x02\n\x11BufferDumpSummary\
+    \x12\x1b\n\tbuffer_id\x18\x01\x20\x01(\tR\x08bufferId\x12B\n\x0flast_dra\
+    ined_at\x18\x02\x20\x01(\x0b2\x1a.google.protobuf.TimestampR\rlastDraine\
+    dAt\x12S\n$records_overwritten_since_last_drain\x18\x03\x20\x01(\x04H\0R\
+    \x20recordsOverwrittenSinceLastDrain\x88\x01\x01\x12J\n\x1fredirected_to\
+    _continuous_upload\x18\x04\x20\x01(\x08H\x01R\x1credirectedToContinuousU\
+    pload\x88\x01\x01B'\n%_records_overwritten_since_last_drainB\"\n\x20_red\
+    irected_to_continuous_upload\"\x9f\x0b\n\x13DeviceCommandUpdate\x12'\n\n\
+    command_id\x18\x01\x20\x01(\tR\tcommandIdB\x08\xfaB\x05r\x03\xb0\x01\x01\
+    \x124\n\x16update_sequence_number\x18\x02\x20\x01(\x04R\x14updateSequenc\
+    eNumber\x12^\n\x08accepted\x18\x03\x20\x01(\x0b2@.bitdrift_public.protob\
+    uf.client.v1.DeviceCommandUpdate.AcceptedH\0R\x08accepted\x12a\n\tcomple\
+    ted\x18\x04\x20\x01(\x0b2A.bitdrift_public.protobuf.client.v1.DeviceComm\
+    andUpdate.CompletedH\0R\tcompleted\x12X\n\x06failed\x18\x05\x20\x01(\x0b\
+    2>.bitdrift_public.protobuf.client.v1.DeviceCommandUpdate.FailedH\0R\x06\
+    failed\x1aT\n\x08Accepted\x121\n\x12total_result_bytes\x18\x01\x20\x01(\
+    \x04H\0R\x10totalResultBytes\x88\x01\x01B\x15\n\x13_total_result_bytes\
+    \x1a\xfa\x05\n\tCompleted\x12)\n\x10output_truncated\x18\x01\x20\x01(\
+    \x08R\x0foutputTruncated\x12X\n\x07context\x18\x02\x20\x01(\x0b2>.bitdri\
+    ft_public.protobuf.client.v1.DeviceCommandResultContextR\x07context\x12l\
+    \n\nattachment\x18\x03\x20\x01(\x0b2L.bitdrift_public.protobuf.client.v1\
+    .DeviceCommandUpdate.Completed.AttachmentR\nattachment\x1a\xf9\x03\n\nAt\
+    tachment\x12g\n\x04none\x18\x01\x20\x01(\x0b2Q.bitdrift_public.protobuf.\
+    client.v1.DeviceCommandUpdate.Completed.Attachment.NoneH\0R\x04none\x12s\
+    \n\x08artifact\x18\x02\x20\x01(\x0b2U.bitdrift_public.protobuf.client.v1\
+    .DeviceCommandUpdate.Completed.Attachment.ArtifactH\0R\x08artifact\x12z\
+    \n\x0blog_batches\x18\x03\x20\x01(\x0b2W.bitdrift_public.protobuf.client\
+    .v1.DeviceCommandUpdate.Completed.Attachment.LogBatchesH\0R\nlogBatches\
+    \x1a\x06\n\x04None\x1a5\n\x08Artifact\x12)\n\x0bartifact_id\x18\x01\x20\
+    \x01(\tR\nartifactIdB\x08\xfaB\x05r\x03\xb0\x01\x01\x1a:\n\nLogBatches\
+    \x12,\n\x12total_result_bytes\x18\x01\x20\x01(\x04R\x10totalResultBytesB\
+    \x16\n\x0fattachment_type\x12\x03\xf8B\x01\x1a\xa4\x01\n\x06Failed\x12X\
+    \n\x07context\x18\x01\x20\x01(\x0b2>.bitdrift_public.protobuf.client.v1.\
+    DeviceCommandResultContextR\x07context\x12,\n\x0ffailure_message\x18\x02\
+    \x20\x01(\tH\0R\x0efailureMessage\x88\x01\x01B\x12\n\x10_failure_message\
+    B\x12\n\x0bupdate_type\x12\x03\xf8B\x01\"\xf0\x02\n\x16DeviceCommandUpda\
+    teAck\x12'\n\ncommand_id\x18\x01\x20\x01(\tR\tcommandIdB\x08\xfaB\x05r\
+    \x03\xb0\x01\x01\x124\n\x16update_sequence_number\x18\x02\x20\x01(\x04R\
+    \x14updateSequenceNumber\x12\x14\n\x05error\x18\x03\x20\x01(\tR\x05error\
+    \x12h\n\x0bdisposition\x18\x04\x20\x01(\x0e2F.bitdrift_public.protobuf.c\
+    lient.v1.DeviceCommandUpdateAck.DispositionR\x0bdisposition\"w\n\x0bDisp\
+    osition\x12\x1b\n\x17DISPOSITION_UNSPECIFIED\x10\0\x12\x17\n\x13DISPOSIT\
+    ION_APPLIED\x10\x01\x12\x19\n\x15DISPOSITION_RETRYABLE\x10\x02\x12\x17\n\
+    \x13DISPOSITION_RETIRED\x10\x03\"Z\n\x18SankeyPathUploadResponse\x12(\n\
+    \x0bupload_uuid\x18\x01\x20\x01(\tR\nuploadUuidB\x07\xfaB\x04r\x02\x10\
+    \x01\x12\x14\n\x05error\x18\x02\x20\x01(\tR\x05error\"\xcb\x02\n\x14Sank\
+    eyIntentResponse\x12(\n\x0bintent_uuid\x18\x01\x20\x01(\tR\nintentUuidB\
+    \x07\xfaB\x04r\x02\x10\x01\x12{\n\x12upload_immediately\x18\x03\x20\x01(\
+    \x0b2J.bitdrift_public.protobuf.client.v1.SankeyIntentResponse.UploadImm\
+    ediatelyH\0R\x11uploadImmediately\x12S\n\x04drop\x18\x04\x20\x01(\x0b2=.\
+    bitdrift_public.protobuf.client.v1.SankeyIntentResponse.DropH\0R\x04drop\
+    \x1a\x13\n\x11UploadImmediately\x1a\x06\n\x04DropB\n\n\x08decisionJ\x04\
+    \x08\x02\x10\x03R\x08decision\"\xb5\x08\n\x10DebugDataRequest\x12{\n\x13\
+    workflow_debug_data\x18\x01\x20\x03(\x0b2K.bitdrift_public.protobuf.clie\
+    nt.v1.DebugDataRequest.WorkflowDebugDataEntryR\x11workflowDebugData\x1a\
+    \x87\x02\n\x1bWorkflowTransitionDebugData\x12+\n\x10transition_index\x18\
+    \x01\x20\x01(\rH\0R\x0ftransitionIndex\x12/\n\x12timeout_transition\x18\
+    \x02\x20\x01(\x08H\0R\x11timeoutTransition\x12)\n\x10transition_count\
+    \x18\x03\x20\x01(\x04R\x0ftransitionCount\x12L\n\x14last_transition_time\
+    \x18\x04\x20\x01(\x0b2\x1a.google.protobuf.TimestampR\x12lastTransitionT\
+    imeB\x11\n\x0ftransition_type\x1a\x8c\x01\n\x16WorkflowStateDebugData\
+    \x12r\n\x0btransitions\x18\x01\x20\x03(\x0b2P.bitdrift_public.protobuf.c\
+    lient.v1.DebugDataRequest.WorkflowTransitionDebugDataR\x0btransitions\
+    \x1a\xfb\x02\n\x11WorkflowDebugData\x12j\n\x06states\x18\x01\x20\x03(\
+    \x0b2R.bitdrift_public.protobuf.client.v1.DebugDataRequest.WorkflowDebug\
+    Data.StatesEntryR\x06states\x12q\n\x0bstart_reset\x18\x02\x20\x01(\x0b2P\
+    .bitdrift_public.protobuf.client.v1.DebugDataRequest.WorkflowTransitionD\
+    ebugDataR\nstartReset\x1a\x86\x01\n\x0bStatesEntry\x12\x10\n\x03key\x18\
+    \x01\x20\x01(\tR\x03key\x12a\n\x05value\x18\x02\x20\x01(\x0b2K.bitdrift_\
+    public.protobuf.client.v1.DebugDataRequest.WorkflowStateDebugDataR\x05va\
+    lue:\x028\x01\x1a\x8c\x01\n\x16WorkflowDebugDataEntry\x12\x10\n\x03key\
+    \x18\x01\x20\x01(\tR\x03key\x12\\\n\x05value\x18\x02\x20\x01(\x0b2F.bitd\
+    rift_public.protobuf.client.v1.DebugDataRequest.WorkflowDebugDataR\x05va\
+    lue:\x028\x01\"\x15\n\x13StateUpdateResponse\"\xff\x0b\n\x0bApiResponse\
+    \x12U\n\thandshake\x18\x01\x20\x01(\x0b25.bitdrift_public.protobuf.clien\
+    t.v1.HandshakeResponseH\0R\thandshake\x12V\n\nlog_upload\x18\x02\x20\x01\
+    (\x0b25.bitdrift_public.protobuf.client.v1.LogUploadResponseH\0R\tlogUpl\
+    oad\x12i\n\x11log_upload_intent\x18\x08\x20\x01(\x0b2;.bitdrift_public.p\
+    rotobuf.client.v1.LogUploadIntentResponseH\0R\x0flogUploadIntent\x12\\\n\
+    \x0cstats_upload\x18\x07\x20\x01(\x0b27.bitdrift_public.protobuf.client.\
+    v1.StatsUploadResponseH\0R\x0bstatsUpload\x12F\n\x04pong\x18\x03\x20\x01\
+    (\x0b20.bitdrift_public.protobuf.client.v1.PongResponseH\0R\x04pong\x12l\
+    \n\x14configuration_update\x18\x04\x20\x01(\x0b27.bitdrift_public.protob\
+    uf.client.v1.ConfigurationUpdateH\0R\x13configurationUpdate\x12Z\n\x0eru\
+    ntime_update\x18\x05\x20\x01(\x0b21.bitdrift_public.protobuf.client.v1.R\
+    untimeUpdateH\0R\rruntimeUpdate\x12Z\n\x0eerror_shutdown\x18\x06\x20\x01\
+    (\x0b21.bitdrift_public.protobuf.client.v1.ErrorShutdownH\0R\rerrorShutd\
+    own\x12W\n\rflush_buffers\x18\t\x20\x01(\x0b20.bitdrift_public.protobuf.\
+    client.v1.FlushBuffersH\0R\x0cflushBuffers\x12r\n\x15sankey_diagram_uplo\
+    ad\x18\x0c\x20\x01(\x0b2<.bitdrift_public.protobuf.client.v1.SankeyPathU\
+    ploadResponseH\0R\x13sankeyDiagramUpload\x12p\n\x16sankey_intent_respons\
+    e\x18\r\x20\x01(\x0b28.bitdrift_public.protobuf.client.v1.SankeyIntentRe\
+    sponseH\0R\x14sankeyIntentResponse\x12e\n\x0fartifact_upload\x18\x0e\x20\
+    \x01(\x0b2:.bitdrift_public.protobuf.client.v1.UploadArtifactResponseH\0\
+    R\x0eartifactUpload\x12k\n\x0fartifact_intent\x18\x0f\x20\x01(\x0b2@.bit\
+    drift_public.protobuf.client.v1.UploadArtifactIntentResponseH\0R\x0earti\
+    factIntent\x12\\\n\x0cstate_update\x18\x10\x20\x01(\x0b27.bitdrift_publi\
+    c.protobuf.client.v1.StateUpdateResponseH\0R\x0bstateUpdate\x12w\n\x19de\
+    vice_command_update_ack\x18\x11\x20\x01(\x0b2:.bitdrift_public.protobuf.\
+    client.v1.DeviceCommandUpdateAckH\0R\x16deviceCommandUpdateAckB\x14\n\rr\
+    esponse_type\x12\x03\xf8B\x01J\x04\x08\n\x10\x0bJ\x04\x08\x0b\x10\x0c*`\
+    \n\x17ArtifactPayloadEncoding\x12!\n\x1dARTIFACT_PAYLOAD_ENCODING_RAW\
+    \x10\0\x12\"\n\x1eARTIFACT_PAYLOAD_ENCODING_ZLIB\x10\x012x\n\nApiService\
+    \x12j\n\x03Mux\x12..bitdrift_public.protobuf.client.v1.ApiRequest\x1a/.b\
+    itdrift_public.protobuf.client.v1.ApiResponse(\x010\x01b\x06proto3\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

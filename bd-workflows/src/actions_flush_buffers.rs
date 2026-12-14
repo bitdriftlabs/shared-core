@@ -22,6 +22,7 @@ use bd_stats_common::{Counter as _, labels};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
+use time::OffsetDateTime;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 //
@@ -31,6 +32,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 #[derive(Debug)]
 pub(crate) enum NegotiatorOutput {
   UploadApproved(PendingFlushBuffersAction),
+  GroupApproved(PendingFlushBuffersAction, bd_api::upload::GroupUploadGrant),
   UploadRejected(PendingFlushBuffersAction),
 }
 
@@ -167,7 +169,14 @@ impl Negotiator {
       .await;
 
     match result {
-      Ok(true) => {
+      Ok(IntentDecision::RecordGroup(grant)) => {
+        self.stats.intent_completion_uploads_total.inc();
+        let _ignored = self
+          .output_tx
+          .send(NegotiatorOutput::GroupApproved(pending_action, grant))
+          .await;
+      },
+      Ok(IntentDecision::UploadImmediately) => {
         log::debug!(
           "action intent negotiation returned \"upload immediately\", action ID {:?}",
           pending_action.id
@@ -187,7 +196,7 @@ impl Negotiator {
             .inc();
         }
       },
-      Ok(false) => {
+      Ok(IntentDecision::Drop) => {
         log::debug!(
           "action intent negotiation returned \"Drop\", action ID {:?}",
           pending_action.id
@@ -239,7 +248,7 @@ impl Negotiator {
   async fn perform_action_intent_negotiation(
     &self,
     action: &PendingFlushBuffersAction,
-  ) -> anyhow::Result<bool> {
+  ) -> anyhow::Result<IntentDecision> {
     let intent_uuid = action
       .request_trigger_uuid
       .clone()
@@ -281,44 +290,24 @@ impl Negotiator {
       ..Default::default()
     };
 
-    match self
-      .perform_intent_negotiation(intent_request.clone())
-      .await
-    {
-      Ok(true) if !matches!(action.id, FlushBufferId::RecordGroup(_)) => {
-        log::debug!(
-          "intent accepted ({:?}), proceeding with action {:?}",
-          intent_request.intent_uuid,
-          action.id
-        );
-        Ok(true)
-      },
-      // Group admission is not implemented yet. A plain approval from any server
-      // must never start an ordinary, untagged flush for this action.
-      Ok(_) => {
-        log::debug!(
-          "intent rejected ({:?}), dropping action {:?}",
-          intent_request.intent_uuid,
-          action.id
-        );
-        Ok(false)
-      },
-      Err(e) => {
-        log::debug!(
-          "failed to perform action's ({:?}) intent ({:?}) negotiation: {:?}",
-          action.id,
-          intent_request.intent_uuid,
-          e
-        );
-        Err(e)
-      },
-    }
+    let is_group = matches!(action.id, FlushBufferId::RecordGroup(_));
+    let negotiation = self.perform_intent_negotiation(intent_request);
+    let decision = if is_group {
+      tokio::time::timeout(std::time::Duration::from_secs(30), negotiation).await??
+    } else {
+      negotiation.await?
+    };
+    Ok(match decision {
+      IntentDecision::RecordGroup(grant) if is_group => IntentDecision::RecordGroup(grant),
+      IntentDecision::UploadImmediately if !is_group => IntentDecision::UploadImmediately,
+      _ => IntentDecision::Drop,
+    })
   }
 
   async fn perform_intent_negotiation(
     &self,
     intent_request: LogUploadIntentRequest,
-  ) -> anyhow::Result<bool> {
+  ) -> anyhow::Result<IntentDecision> {
     let intent_uuid = intent_request.intent_uuid.clone();
 
     log::debug!("issuing log intent upload ({intent_uuid:?}) for trigger");
@@ -345,16 +334,7 @@ impl Negotiator {
         continue;
       };
 
-      match intent_response.decision {
-        IntentDecision::UploadImmediately => {
-          log::debug!("uploading trigger buffer, intent accepted (\"{intent_uuid}\")");
-          return Ok(true);
-        },
-        IntentDecision::Drop => {
-          log::debug!("not uploading trigger, intent dropped (\"{intent_uuid}\")");
-          return Ok(false);
-        },
-      }
+      return Ok(intent_response.decision);
     }
   }
 }
@@ -427,6 +407,7 @@ impl Resolver {
     // Actions created for one event share an idempotency token. Avoid minting one when the event
     // did not trigger a flush action, which is the common case.
     let mut shared_request_trigger_uuid = None;
+    let mut group_trigger_buffers = TinySet::default();
 
     for action in actions {
       let is_group = matches!(action.id, FlushBufferId::RecordGroup(_));
@@ -481,6 +462,9 @@ impl Resolver {
       log::debug!("added flush buffers action: \"{action:?}\"");
 
       self.stats.action_initiations_successes.inc();
+      if is_group {
+        group_trigger_buffers.extend(action.trigger_buffer_ids.iter().cloned());
+      }
       created_actions.insert(action);
     }
 
@@ -489,6 +473,7 @@ impl Resolver {
 
       triggered_flush_buffers_action_ids,
       triggered_flushes_buffer_ids,
+      group_trigger_buffers,
     }
   }
 
@@ -501,7 +486,9 @@ impl Resolver {
     log_destination_buffer_ids: &TinySet<Cow<'a, str>>,
     session_id: &str,
   ) -> StreamingBuffersActionsProcessingResult<'a> {
+    let mut now_ms = None;
     let mut has_changed_streaming_actions = false;
+    let mut group_streams_changed = false;
     let mut terminated_tracing_streaming_actions_count = 0;
 
     // Remove streaming actions that should be terminated.
@@ -516,6 +503,25 @@ impl Resolver {
         a.session_id != session_id,
         flush_completed
       );
+      if let Some(expiry) = a.group_expires_at_ms {
+        let now = *now_ms.get_or_insert_with(|| {
+          i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+            .unwrap_or(i64::MAX)
+        });
+        if expiry <= now {
+          has_changed_streaming_actions = true;
+          group_streams_changed = true;
+          return false;
+        }
+        // Retain the completed action until expiry so restoring a pending historical flush
+        // cannot restart live attribution for the same dump.
+        if a.session_id != session_id && !a.meets_termination_criteria() {
+          a.logs_count = a.max_logs_count.unwrap_or_default();
+          has_changed_streaming_actions = true;
+          group_streams_changed = true;
+        }
+        return true;
+      }
       if a.should_terminate(session_id, *flush_completed) {
         log::debug!(
           "terminating streaming buffers action {:?}, streamed logs: {:?} (limit {:?})",
@@ -561,6 +567,10 @@ impl Resolver {
     let mut has_been_rerouted = false;
 
     for (action, _) in &mut streaming_actions {
+      let group = action.group_expires_at_ms.is_some();
+      if group && action.meets_termination_criteria() {
+        continue;
+      }
       let intersection: TinySet<_> = action
         .source_trigger_buffer_ids
         .intersection(log_destination_buffer_ids)
@@ -574,7 +584,9 @@ impl Resolver {
 
       // TODO(Augustyniak): Delay copying to when we move IDs to be a part of the `result`.
       not_rerouted_buffer_ids.retain(|id| !intersection.contains(id));
-      action.logs_count += 1;
+      if !group {
+        action.logs_count += 1;
+      }
 
       final_log_destination_buffer_ids
         .extend(action.destination_continuous_buffer_ids.iter().cloned());
@@ -593,11 +605,25 @@ impl Resolver {
 
     final_log_destination_buffer_ids.extend(not_rerouted_buffer_ids);
 
+    for (action, _) in &mut streaming_actions {
+      if action.group_expires_at_ms.is_some()
+        && !action.meets_termination_criteria()
+        && !action
+          .destination_continuous_buffer_ids
+          .is_disjoint(&final_log_destination_buffer_ids)
+      {
+        action.logs_count += 1;
+        has_changed_streaming_actions = true;
+        group_streams_changed |= action.meets_termination_criteria();
+      }
+    }
+
     has_changed_streaming_actions |= has_been_rerouted;
 
     StreamingBuffersActionsProcessingResult {
       log_destination_buffer_ids: final_log_destination_buffer_ids,
       has_changed_streaming_actions,
+      group_streams_changed,
       updated_streaming_actions: streaming_actions.into_iter().map(|(a, _)| a).collect(),
       terminated_tracing_streaming_actions_count,
     }
@@ -779,6 +805,7 @@ pub(crate) struct FlushBuffersActionsProcessingResult<'a> {
   pub(crate) new_pending_actions_to_add: BTreeSet<PendingFlushBuffersAction>,
   pub(crate) triggered_flush_buffers_action_ids: BTreeSet<Cow<'a, FlushBufferId>>,
   pub(crate) triggered_flushes_buffer_ids: TinySet<Cow<'static, str>>,
+  pub(crate) group_trigger_buffers: TinySet<Cow<'static, str>>,
 }
 
 //
@@ -789,6 +816,7 @@ pub(crate) struct FlushBuffersActionsProcessingResult<'a> {
 pub(crate) struct StreamingBuffersActionsProcessingResult<'a> {
   pub(crate) log_destination_buffer_ids: TinySet<Cow<'a, str>>,
   pub(crate) has_changed_streaming_actions: bool,
+  pub(crate) group_streams_changed: bool,
   pub(crate) updated_streaming_actions: Vec<StreamingBuffersAction>,
   pub(crate) terminated_tracing_streaming_actions_count: u32,
 }
@@ -951,7 +979,7 @@ impl PendingFlushBuffersAction {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Streaming {
   #[field(id = 1)]
-  destination_continuous_buffer_ids: TinySet<Cow<'static, str>>,
+  pub(crate) destination_continuous_buffer_ids: TinySet<Cow<'static, str>>,
 
   #[field(id = 2)]
   max_logs_count: Option<u64>,
@@ -987,7 +1015,7 @@ pub(crate) struct StreamingBuffersAction {
   #[field(id = 3)]
   source_trigger_buffer_ids: TinySet<Cow<'static, str>>,
   #[field(id = 4)]
-  destination_continuous_buffer_ids: TinySet<Cow<'static, str>>,
+  pub(crate) destination_continuous_buffer_ids: TinySet<Cow<'static, str>>,
 
   #[field(id = 5)]
   max_logs_count: Option<u64>,
@@ -996,6 +1024,8 @@ pub(crate) struct StreamingBuffersAction {
   logs_count: u64,
   #[field(id = 7)]
   pub(crate) tracing_lease: bool,
+  #[field(id = 8)]
+  pub(crate) group_expires_at_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for StreamingBuffersAction {
@@ -1042,6 +1072,7 @@ impl StreamingBuffersAction {
       max_logs_count: streaming.max_logs_count,
       logs_count: 0,
       tracing_lease: action.tracing_lease,
+      group_expires_at_ms: None,
     })
   }
 
@@ -1050,7 +1081,14 @@ impl StreamingBuffersAction {
     session_id: &str,
     flush_completed: bool,
   ) -> impl Iterator<Item = &str> {
-    let active = !self.should_terminate(session_id, flush_completed);
+    let active = self.group_expires_at_ms.map_or_else(
+      || !self.should_terminate(session_id, flush_completed),
+      |expiry| {
+        self.session_id == session_id
+          && !self.meets_termination_criteria()
+          && OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000 < i128::from(expiry)
+      },
+    );
     self
       .source_trigger_buffer_ids
       .iter()
@@ -1076,7 +1114,7 @@ impl StreamingBuffersAction {
     flush_completed && (self.meets_termination_criteria() || self.session_id != session_id)
   }
 
-  const fn meets_termination_criteria(&self) -> bool {
+  pub(crate) const fn meets_termination_criteria(&self) -> bool {
     if let Some(max_logs_count) = self.max_logs_count
       && self.logs_count >= max_logs_count
     {
@@ -1103,12 +1141,14 @@ pub struct BuffersToFlush {
   pub buffer_ids: TinySet<Cow<'static, str>>,
   // Optional streaming configuration associated with the logical flush action.
   pub streaming: Option<TriggerUploadStreaming>,
+  pub group_grant: Option<bd_api::upload::GroupUploadGrant>,
 }
 
 impl BuffersToFlush {
   pub(crate) fn new(action: &PendingFlushBuffersAction) -> Self {
     Self {
       flush_id: action.id.clone(),
+      group_grant: None,
       request_trigger_uuid: action.request_trigger_uuid.clone(),
       session_id: action.session_id.clone(),
       buffer_ids: action.trigger_buffer_ids.clone(),

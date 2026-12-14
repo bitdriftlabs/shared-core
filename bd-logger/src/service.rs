@@ -74,6 +74,7 @@ pub struct UploadRequest {
   ackless: bool,
   request_trigger_uuid: Option<String>,
   device_command_upload: Option<DeviceCommandUploadMetadata>,
+  dump_ids: Vec<String>,
 }
 
 impl UploadRequest {
@@ -88,6 +89,7 @@ impl UploadRequest {
       ackless,
       request_trigger_uuid: None,
       device_command_upload: None,
+      dump_ids: Vec::new(),
     }
   }
 
@@ -96,6 +98,12 @@ impl UploadRequest {
     // Only intent-negotiated trigger uploads carry the outward-facing trigger UUID. All other
     // uploads keep this unset so the API contract stays explicit.
     self.request_trigger_uuid = request_trigger_uuid;
+    self
+  }
+
+  #[must_use]
+  pub(crate) fn with_dump_ids(mut self, dump_ids: Vec<String>) -> Self {
+    self.dump_ids = dump_ids;
     self
   }
 
@@ -177,6 +185,7 @@ impl tower::Service<UploadRequest> for Uploader {
       field_sets: request.log_upload.field_sets.clone(),
       trigger_uuids: request.request_trigger_uuid.iter().cloned().collect(),
       ackless: request.ackless,
+      dump_ids: request.dump_ids,
       command_id: request
         .device_command_upload
         .map(|metadata| metadata.command_id),

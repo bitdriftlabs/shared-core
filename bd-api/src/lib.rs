@@ -88,6 +88,7 @@ pub enum DataUpload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerUploadSource {
   WorkflowAction(String),
+  RecordGroup(upload::GroupUploadGrant),
   ExplicitSessionCapture(String),
   RemoteCommand(String),
 }
@@ -99,6 +100,7 @@ impl TriggerUploadSource {
     // that need a unique per-trigger instance ID must provide that separately.
     match self {
       Self::WorkflowAction(id) | Self::ExplicitSessionCapture(id) | Self::RemoteCommand(id) => id,
+      Self::RecordGroup(grant) => &grant.dump_id,
     }
   }
 }

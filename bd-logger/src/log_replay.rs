@@ -7,7 +7,7 @@
 
 use crate::buffer_selector::BufferSelector;
 use crate::client_config::TailConfigurations;
-use crate::consumer::RemoteFlushStreamingRequest;
+use crate::consumer::{FlushStreamingKind, RemoteFlushStreamingRequest};
 use crate::flush_registry::PendingTriggerUploadsStore;
 use crate::logger::TestHooks;
 use crate::logging_state::{BufferProducers, ConfigUpdate, InitializedLoggingContextStats};
@@ -442,7 +442,9 @@ impl ProcessingPipeline {
     // log that may be written, so every version has a log that refers to it.
     let streams = self.tail_configs.matching_streams(&log.log, &state_reader);
     if let Some(intern) = intern
-      && (!result.log_destination_buffer_ids.is_empty() || !streams.is_empty())
+      && (!result.log_destination_buffer_ids.is_empty()
+        || !streams.is_empty()
+        || !result.group_trigger_buffers.is_empty())
     {
       let interned = intern
         .interner
@@ -478,6 +480,17 @@ impl ProcessingPipeline {
         error.committed
       },
     };
+    let group_committed = if written_to_buffers.is_disjoint(&result.group_trigger_buffers)
+      && let Some(buffer) = result.group_trigger_buffers.first()
+      && let Ok(producer) = BufferProducers::producer(&mut self.buffer_producers.buffers, buffer)
+    {
+      write_log_to_buffer(producer, &mut log, &[], &[]).unwrap_or_else(|error| {
+        log::debug!("could not write Record Group trigger log: {error}");
+        false
+      })
+    } else {
+      false
+    };
     let synthetic_committed = Self::process_flush_buffers_actions(
       &result.triggered_flush_buffers_action_ids,
       &mut self.buffer_producers,
@@ -489,8 +502,7 @@ impl ProcessingPipeline {
       log.log.occurred_at,
     );
     log_replay_result.committed_workflow_attachment =
-      (committed || synthetic_committed) && has_workflow_attachment;
-
+      (committed || synthetic_committed || group_committed) && has_workflow_attachment;
     // Live tail does not retain workflow attachment payloads; they need a regular or synthetic
     // buffer reference. Without one, the terminal log is omitted even if its start was streamed,
     // and the caller releases the payload. Other logs stream regardless of regular buffer writes.
@@ -759,13 +771,15 @@ impl ProcessingPipeline {
           },
           FlushBufferId::RemoteCommand(id) => TriggerUploadSource::RemoteCommand(id.clone()),
           FlushBufferId::RecordGroup(_) => {
-            log::debug!("ignoring Record Group action on the ordinary flush path");
-            return;
+            let Some(grant) = buffers_to_flush.group_grant else { return };
+            TriggerUploadSource::RecordGroup(grant)
           },
         };
 
-        let trigger_upload =
-          if let Some(request_trigger_uuid) = buffers_to_flush.request_trigger_uuid {
+        let request_trigger_uuid = buffers_to_flush.request_trigger_uuid.filter(|_| {
+          !matches!(trigger_upload_source, TriggerUploadSource::RecordGroup(_))
+        });
+        let trigger_upload = if let Some(request_trigger_uuid) = request_trigger_uuid {
           TriggerUpload::new_with_request_trigger_uuid(
             buffers_to_flush.buffer_ids
               .iter()
@@ -801,17 +815,21 @@ impl ProcessingPipeline {
         }
       },
       Some(remote_flush_streaming) = self.remote_flush_streaming_rx.recv() => {
-        log::debug!(
-          "received remote flush streaming request, buffer IDs: \"{:?}\"",
-          remote_flush_streaming.buffer_ids
-        );
-
-        let started = self.workflows_engine.start_remote_flush_streaming(
-          remote_flush_streaming.id,
-          remote_flush_streaming.buffer_ids.into_iter().collect(),
-          &remote_flush_streaming.session_id,
-          remote_flush_streaming.streaming,
-        );
+        let buffer_ids = remote_flush_streaming.buffer_ids.into_iter().collect();
+        let started = match remote_flush_streaming.kind {
+          FlushStreamingKind::Group(grant) => {
+            self.workflows_engine.start_group_streaming(
+              grant, buffer_ids, &remote_flush_streaming.session_id,
+            );
+            self.workflows_engine.maybe_persist(false).await;
+            return;
+          },
+          FlushStreamingKind::Remote(streaming) => {
+            self.workflows_engine.start_remote_flush_streaming(
+              remote_flush_streaming.id, buffer_ids, &remote_flush_streaming.session_id, streaming,
+            )
+          },
+        };
 
         if started {
           self
