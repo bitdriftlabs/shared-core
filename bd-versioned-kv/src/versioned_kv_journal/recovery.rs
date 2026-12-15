@@ -8,7 +8,7 @@
 use crate::versioned_kv_journal::TimestampedValue;
 use crate::versioned_kv_journal::framing::{Frame, decode_raw_frame};
 use crate::versioned_kv_journal::journal::{HEADER_SIZE, VERSION};
-use crate::{MAX_COMPRESSED_STATE_SNAPSHOT_BYTES, Scope};
+use crate::{MAX_COMPRESSED_STATE_SNAPSHOT_BYTES, ProcessStart, Scope};
 use ahash::{AHashMap, AHashSet};
 use bd_proto::protos::state::payload::StateValue;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -451,12 +451,18 @@ impl VersionedRecovery {
     target_timestamp: u64,
   ) -> anyhow::Result<AHashMap<(Scope, String), TimestampedValue>> {
     let mut map = AHashMap::new();
+    let mut seen_processes = AHashSet::new();
 
     // Replay snapshots up to and including the snapshot that was created at or after
     // target_timestamp. A snapshot with snapshot_timestamp T contains all state up to time T.
     for snapshot in &self.snapshots {
       // Replay entries from this snapshot up to target_timestamp
-      replay_journal_to_timestamp(&snapshot.data, target_timestamp, &mut map)?;
+      replay_journal_to_timestamp(
+        &snapshot.data,
+        target_timestamp,
+        &mut map,
+        &mut seen_processes,
+      )?;
 
       // If this snapshot was created at or after our target timestamp, we're done.
       // This snapshot contains all state up to target_timestamp.
@@ -482,7 +488,12 @@ impl VersionedRecovery {
     // Optimization: Only read the last snapshot since rotation writes the complete
     // compacted state, so the last snapshot contains all current state.
     if let Some(last_snapshot) = self.snapshots.last() {
-      replay_journal_to_timestamp(&last_snapshot.data, u64::MAX, &mut map)?;
+      replay_journal_to_timestamp(
+        &last_snapshot.data,
+        u64::MAX,
+        &mut map,
+        &mut AHashSet::new(),
+      )?;
     }
 
     Ok(map)
@@ -503,6 +514,7 @@ fn replay_journal_to_timestamp(
   buffer: &[u8],
   target_timestamp: u64,
   map: &mut AHashMap<(Scope, String), TimestampedValue>,
+  seen_processes: &mut AHashSet<u128>,
 ) -> anyhow::Result<()> {
   if buffer.len() < HEADER_SIZE {
     anyhow::bail!("Buffer too small: {}", buffer.len());
@@ -538,6 +550,24 @@ fn replay_journal_to_timestamp(
           break;
         }
 
+        offset += bytes_read;
+        // A launch is a reset only the first time it is seen: a later journal's compacted state
+        // copies the marker without the flags it cleared. Like store replay, treat a malformed
+        // marker as an ordinary entry.
+        match ProcessStart::from_journal_entry(frame.scope, frame.key, &frame.payload) {
+          Ok(Some(process)) => {
+            if !seen_processes.insert(process.id) {
+              continue;
+            }
+            // An older SDK may have compacted a later flag ahead of this marker; keep it.
+            map.retain(|(scope, _), value| {
+              *scope != Scope::FeatureFlagExposure || value.timestamp > frame.timestamp_micros
+            });
+          },
+          Ok(None) => {},
+          Err(e) => log::debug!("ignoring malformed process-start entry: {e}"),
+        }
+
         if frame.payload.value_type.is_none() {
           // Deletion (StateValue with no value_type set).
           map.remove(&(frame.scope, frame.key.to_string()));
@@ -551,8 +581,6 @@ fn replay_journal_to_timestamp(
             },
           );
         }
-
-        offset += bytes_read;
       },
       Err(_) => {
         // End of valid data or corrupted frame.

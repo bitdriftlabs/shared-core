@@ -383,6 +383,32 @@ The generation-based rotation process is designed to be resilient:
 
 **Key Design Feature**: The rotation switches journals in-memory without file renames, making the critical transition atomic from the application's perspective. Old generation files remain at their original paths until successfully archived.
 
+### Process-Start Marker
+
+`System/ps` is reserved. `VersionedKVStore::start_process` appends it with a string value of 32
+lowercase hex digits: a launch ID that is fresh for each process and unrelated to the OS process ID
+or the session ID. Ordinary `insert`, `extend` and `remove` calls reject the key, and `clear` skips
+it.
+
+A reader that replays a journal applies the marker as a reset: when it reaches the marker of a
+launch it has not seen, it drops every `FeatureFlagExposure` entry replayed so far whose timestamp is
+at or before the marker's, then stores the marker like any other value. A later flag can precede the
+marker only when an older SDK, after a downgrade, compacted the journal in arbitrary order; it is
+kept. Other scopes, including the session ID, are untouched. Entries after
+the marker apply normally, including flags that share its timestamp, because replay follows journal
+order.
+
+Rotation copies the marker into the compacted journal with its original timestamp. When the live
+state holds a marker, compaction writes entries in timestamp order with the marker first among
+entries that share its timestamp, so the new journal replays the same way. A reader replaying
+several journals in order applies each launch ID once; the copy in a later journal carries none of
+the flags the first one cleared. Journals without a marker replay as before, and a malformed marker
+replays as an ordinary entry.
+
+Writing the marker is controlled by the `state.process_start_marker_enabled` runtime flag, on by
+default (see the `bd-state` README). With the flag off, a process start deletes each flag with its
+own tombstone.
+
 ## Recovery and Audit
 
 ### Current State Recovery
