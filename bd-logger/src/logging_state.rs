@@ -370,6 +370,7 @@ pub struct BufferProducers {
   pub(crate) buffers: HashMap<String, bd_buffer::Producer>,
   pub(crate) continuous_buffer_ids: TinySet<Cow<'static, str>>,
   pub(crate) trigger_buffer_ids: TinySet<Cow<'static, str>>,
+  pub(crate) trigger_buffer_instances: HashMap<String, u64>,
 }
 
 impl BufferProducers {
@@ -384,13 +385,15 @@ impl BufferProducers {
 
     let mut continuous_buffer_ids = TinySet::default();
     let mut trigger_buffer_ids = TinySet::default();
+    let mut trigger_buffer_instances = HashMap::new();
 
-    for (buffer_id, (buffer_type, _)) in buffer_manager.buffers() {
+    for (buffer_id, (buffer_type, buffer)) in buffer_manager.buffers() {
       match buffer_type {
         bd_proto::protos::config::v1::config::buffer_config::Type::CONTINUOUS => {
           continuous_buffer_ids.insert(buffer_id.into());
         },
         bd_proto::protos::config::v1::config::buffer_config::Type::TRIGGER => {
+          trigger_buffer_instances.insert(buffer_id.clone(), buffer.instance_id());
           trigger_buffer_ids.insert(buffer_id.into());
         },
       }
@@ -400,6 +403,7 @@ impl BufferProducers {
       buffers,
       continuous_buffer_ids,
       trigger_buffer_ids,
+      trigger_buffer_instances,
     })
   }
 

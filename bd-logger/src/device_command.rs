@@ -47,7 +47,7 @@
 #[path = "./device_command_test.rs"]
 mod tests;
 
-use crate::async_log_buffer::{LogAdmission, Sender as LogSender};
+use crate::async_log_buffer::{LogAdmission, LoggerControl, Sender as LogSender};
 use crate::workflow_attachment::AttachmentStoreHandle;
 use anyhow::anyhow;
 use bd_api::upload::{DeviceCommandState, TrackedDeviceCommandUpdate};
@@ -112,6 +112,8 @@ use uuid::Uuid;
 
 const REGISTERED_COMMAND_ARTIFACT_TYPE_ID: &str = "device_command_attachment";
 const MAX_FAILURE_MESSAGE_BYTES: usize = 4096;
+// Mirror the server's total result-context budget when attaching optional dump accounting.
+const MAX_BUFFER_DUMP_CONTEXT_BYTES: u64 = 32 * 1024;
 
 //
 // TestHooks
@@ -1274,6 +1276,20 @@ async fn execute_buffer_dump_device_command(
       return Ok(());
     },
   };
+  let (reply, routing_rx) = tokio::sync::oneshot::channel();
+  let routed = if senders
+    .senders
+    .log_sender
+    .try_send_control(LoggerControl::InspectBufferRouting { reply })
+    .is_ok()
+  {
+    tokio::time::timeout(std::time::Duration::from_millis(50), routing_rx)
+      .await
+      .ok()
+      .and_then(Result::ok)
+  } else {
+    None
+  };
   let (trigger_upload, admission_rx, completion_rx) =
     TriggerUpload::new_device_command_with_completion(Vec::new(), command_id.clone(), session_id);
   // Preparation discovers the result size without authorizing upload. start_upload_tx is released
@@ -1292,7 +1308,7 @@ async fn execute_buffer_dump_device_command(
     return Ok(());
   }
 
-  let Ok(admission) = admission_rx.await else {
+  let Ok(mut admission) = admission_rx.await else {
     send_device_command_update(
       &senders,
       failed_device_command_update_with_fields(
@@ -1305,6 +1321,15 @@ async fn execute_buffer_dump_device_command(
     .await?;
     return Ok(());
   };
+  if let Some(routed) = routed
+    && routed.config.strong_count() != 0
+  {
+    for (instance, summary) in &mut admission.buffer_summaries {
+      if routed.trigger_buffer_instances.contains(instance) {
+        summary.redirected_to_continuous_upload = Some(true);
+      }
+    }
+  }
   send_device_command_update(
     &senders,
     DeviceCommandUpdate {
@@ -1342,11 +1367,20 @@ async fn execute_buffer_dump_device_command(
         "uploaded_log_count".into(),
         DataValue::U64(uploaded_log_count),
       );
+      let mut context = device_command_context(fields);
+      context.buffer_dump_summaries = admission
+        .buffer_summaries
+        .into_iter()
+        .map(|(_, summary)| summary)
+        .collect();
+      if context.compute_size() > MAX_BUFFER_DUMP_CONTEXT_BYTES {
+        context.buffer_dump_summaries.clear();
+      }
       completed_device_command_update(
         &command_id,
         2,
         output_truncated,
-        Some(device_command_context(fields)),
+        Some(context),
         log_batches_attachment(admission.total_result_bytes),
       )
     },

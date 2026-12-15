@@ -81,6 +81,13 @@ pub enum Command {
   /// Emit a log
   Log(LogCommand),
 
+  /// Flush buffered SDK state without emitting another log.
+  Flush {
+    /// Submit the flush without waiting for the SDK flush barrier.
+    #[clap(long)]
+    non_blocking: bool,
+  },
+
   /// Copy a file to the artifact upload directory
   EnqueueArtifacts(EnqueueCommand),
 

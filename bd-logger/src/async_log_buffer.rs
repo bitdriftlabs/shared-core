@@ -496,6 +496,7 @@ fn workflow_generated_log(
 // a run loop in an async way.
 pub struct AsyncLogBuffer<R: LogReplay> {
   event_buffer: EventBuffer,
+  buffer_checkpoint_tx: Option<mpsc::Sender<()>>,
   event_buffer_limit_watches: EventBufferLimitWatches,
   startup_replay_delay: Option<watch::Receiver<time::Duration>>,
   config_update_rx: mpsc::Receiver<ConfigUpdate>,
@@ -701,6 +702,7 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
     (
       Self {
         event_buffer: event_buffer.clone(),
+        buffer_checkpoint_tx: None,
         event_buffer_limit_watches,
         startup_replay_delay,
 
@@ -772,6 +774,11 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
         device_commands,
       ),
     )
+  }
+
+  pub(crate) fn with_buffer_checkpoint(mut self, tx: mpsc::Sender<()>) -> Self {
+    self.buffer_checkpoint_tx = Some(tx);
+    self
   }
 
   pub(crate) fn workflow_attachment_store(&self) -> AttachmentStoreHandle {
@@ -1906,6 +1913,21 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
           log::debug!("failed to persist entity ID state: {e}");
         }
       },
+      LoggerControl::InspectBufferRouting { reply } => {
+        if let LoggingState::Initialized(context) = &self.logging_state
+          && let Ok(session_id) = self.session_strategy.try_current_session_id()
+        {
+          let snapshot = context
+            .processing_pipeline
+            .buffer_routing_snapshot(&session_id);
+          if reply.send(snapshot).is_ok() {
+            log::debug!("sent buffer routing snapshot for device dump");
+            if let Some(hooks) = &self.test_hooks {
+              hooks.buffer_routing_reply_sent();
+            }
+          }
+        }
+      },
       LoggerControl::FlushState(completion_tx) => {
         let flush_stats_trigger = self.logging_state.flush_stats_trigger().clone();
         let flush_stats = async move {
@@ -1923,15 +1945,24 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
         };
 
         let flush_buffers_trigger = self.logging_state.flush_buffers_trigger().clone();
+        let buffer_checkpoint_tx = self.buffer_checkpoint_tx.as_ref();
         let flush_buffers = async move {
           let (sender, receiver) = bd_completion::Sender::new();
           let buffers_with_ack = BuffersWithAck::new_all_buffers(Some(sender));
           if let Err(e) = flush_buffers_trigger.send(buffers_with_ack).await {
             log::debug!("flushing state: failed to flush buffers: {e}");
+            return;
           }
 
           if let Err(e) = receiver.recv().await {
             log::debug!("flushing state: failed to wait for buffers flush: {e}");
+            return;
+          }
+
+          // Wait for RAM-to-disk eviction accounting, not for checkpoint sampling or I/O.
+          // Both kinds of SDK flush take this path, even without a caller completion handle.
+          if let Some(tx) = buffer_checkpoint_tx {
+            let _ignored = tx.try_send(());
           }
         };
 

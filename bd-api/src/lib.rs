@@ -17,6 +17,7 @@
 use bd_backoff::SystemClock;
 use bd_backoff::exponential::{ExponentialBackoffBuilder, ExponentialBackoffInfinite};
 use bd_proto::protos::client::api::{
+  BufferDumpSummary,
   DebugDataRequest,
   LogUploadIntentRequest,
   LogUploadRequest,
@@ -196,6 +197,7 @@ pub struct DeviceCommandUploadMetadata {
 #[derive(Debug)]
 pub struct DeviceCommandUploadAdmission {
   pub total_result_bytes: u64,
+  pub buffer_summaries: Vec<(u64, BufferDumpSummary)>,
   pub start_upload_tx: tokio::sync::oneshot::Sender<()>,
 }
 

@@ -8,6 +8,7 @@
 use crate::logger::{LoggerArgs, LoggerHolder};
 use crate::synthetic_artifact::{ArtifactInput, ProfileParent, ProfileSubmission};
 use crate::types::{LogLevel, LogType, RuntimeValueType};
+use bd_logger::Block;
 use bd_shutdown::real_graceful_shutdown;
 use futures::future;
 use futures::prelude::*;
@@ -16,7 +17,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::process::exit;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tarpc::server::Channel;
 use tarpc::tokio_serde::formats::Json;
 
@@ -24,6 +25,7 @@ use tarpc::tokio_serde::formats::Json;
 pub trait Remote {
   async fn breakpoint();
   async fn stop();
+  async fn flush(non_blocking: bool) -> Result<(), String>;
   async fn log(
     log_level: LogLevel,
     log_type: LogType,
@@ -216,6 +218,25 @@ impl Remote for Server {
   async fn stop(self, _: tarpc::context::Context) {
     shutdown_logger();
     exit(0);
+  }
+
+  async fn flush(self, _: tarpc::context::Context, non_blocking: bool) -> Result<(), String> {
+    let logger = current_logger().ok_or_else(|| "logger is not running".to_string())?;
+    let handle = logger.logger.lock().new_logger_handle();
+    tokio::task::spawn_blocking(move || {
+      let block = if non_blocking {
+        Block::No
+      } else {
+        Block::Yes {
+          timeout: Duration::from_secs(5),
+          poll_callback: None,
+        }
+      };
+      handle.flush_state_with_result(block)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
   }
 
   fn set_sleep_mode(self, _: tarpc::context::Context, enabled: bool) -> impl Future<Output = ()> {

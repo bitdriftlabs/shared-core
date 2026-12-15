@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::mpsc::{Receiver, Sender};
 
 // TODO(snowp): This file is growing large, consider splitting trigger and continuous into their own
@@ -738,7 +738,10 @@ impl TriggerRetention {
 
 // A wrapper around a ring buffer. A shared type is used here to support being able to write
 // into any kind of buffer, regardless of upload strategy.
+static NEXT_RING_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 pub struct RingBuffer {
+  instance_id: u64,
   // The file where the disk component of this ring buffer is stored.
   filename: PathBuf,
 
@@ -901,6 +904,7 @@ impl RingBuffer {
       .map_err(|e| Error::BufferCreation(non_volatile_filename.clone(), Box::new(e)))
       .map(|buffer| {
         let result = Arc::new(Self {
+          instance_id: NEXT_RING_INSTANCE.fetch_add(1, Ordering::Relaxed),
           filename: non_volatile_filename,
           delete_on_drop: AtomicBool::new(false),
           buffer,
@@ -940,6 +944,16 @@ impl RingBuffer {
       .clone()
       .register_producer()
       .map_err(|e| anyhow!("failed to register thread local producer: {e}"))
+  }
+
+  #[must_use]
+  pub fn instance_id(&self) -> u64 {
+    self.instance_id
+  }
+
+  #[must_use]
+  pub fn overwrite_snapshot(&self) -> buffer::OverwriteSnapshot {
+    self.buffer.non_volatile_buffer().overwrite_snapshot()
   }
 
   // Creates a new continuous consumer that might be used to read logs from the buffer.

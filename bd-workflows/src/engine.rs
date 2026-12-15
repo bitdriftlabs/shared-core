@@ -744,6 +744,22 @@ impl<C: CounterTrait, H: HistogramTrait> WorkflowsEngine<C, H> {
     self.state.is_tracing_active()
   }
 
+  /// Trigger-buffer redirects that would apply to a matching log in the supplied SDK session.
+  /// The engine's own session may not have advanced yet; inspection doesn't advance it.
+  pub fn routed_trigger_buffers<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> impl Iterator<Item = &'a str> {
+    self.state.streaming_actions.iter().flat_map(move |action| {
+      action.routed_sources(
+        session_id,
+        !self
+          .process_local_pending_flush_state
+          .is_pending(&action.id),
+      )
+    })
+  }
+
   /// Completes exactly one pending command and returns the synthetic outcome log that must be
   /// replayed through the normal logger pipeline to resume the matching traversal.
   pub fn complete_workflow_command(

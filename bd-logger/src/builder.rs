@@ -467,6 +467,8 @@ impl LoggerBuilder {
       data_upload_tx.clone(),
       self.startup_replay_eligibility,
     );
+    let (buffer_checkpoint_tx, buffer_checkpoint_rx) = tokio::sync::mpsc::channel(1);
+    let async_log_buffer = async_log_buffer.with_buffer_checkpoint(buffer_checkpoint_tx);
     let field_set_table = async_log_buffer.field_set_table();
     let workflow_attachment_cleanup_ready = async_log_buffer.workflow_attachment_cleanup_ready();
 
@@ -686,6 +688,10 @@ impl LoggerBuilder {
         &runtime_loader,
         retention_registry,
       );
+      let accounting = pending_trigger_uploads.accounting.clone();
+      accounting.restore_checkpoint().await;
+      let accounting_shutdown = shutdown_handle.make_shutdown();
+      let accounting_test_hooks = self.test_hooks.clone();
       let buffer_uploader = BufferUploadManager::new(
         data_upload_tx_clone.clone(),
         &runtime_loader,
@@ -763,6 +769,17 @@ impl LoggerBuilder {
       let mut api_shutdown = shutdown_handle.make_shutdown();
       let mut labels_shutdown = shutdown_handle.make_shutdown();
       try_join!(
+        async move {
+          accounting
+            .run(
+              buffer_checkpoint_rx,
+              accounting_shutdown,
+              accounting_test_hooks,
+            )
+            .await;
+          Ok(())
+        }
+        .boxed(),
         async move {
           tokio::select! {
             () = api.start() => { Ok(()) },

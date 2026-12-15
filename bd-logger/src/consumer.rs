@@ -9,6 +9,7 @@
 #[path = "./consumer_test.rs"]
 mod consumer_test;
 
+use crate::buffer_accounting::MAX_SUMMARIES;
 use crate::flush_registry::{
   PendingTriggerUploadsStore,
   PersistedTriggerUpload,
@@ -260,6 +261,8 @@ pub struct BufferUploadManager {
 
   // Durable registry of trigger uploads that have been scheduled but not yet completed.
   pending_trigger_uploads: PendingTriggerUploadsStore,
+  // One config update can replace or remove several buffers. Persist their changes together.
+  accounting_baselines_dirty: bool,
 
   // Process-local workflow mirror of pending flush IDs. `PendingTriggerUploadsStore` remains the
   // durable source of truth across restart.
@@ -313,6 +316,7 @@ impl BufferUploadManager {
       state_upload_handle,
       workflow_upload_handle,
       pending_trigger_uploads,
+      accounting_baselines_dirty: false,
       process_local_pending_flush_state,
       test_hooks,
       logger_state_directory,
@@ -394,11 +398,15 @@ impl BufferUploadManager {
     let is_remote_streaming_activation = matches!(source, TriggerUploadSource::RemoteCommand(_));
     let mut eligible_buffer_ids = vec![];
     let mut scheduled_consumers = vec![];
+    let mut buffer_summaries = Vec::new();
     let buffer_ids = if buffer_ids.is_empty() {
       self.trigger_buffers.keys().cloned().collect::<Vec<_>>()
     } else {
       buffer_ids
     };
+
+    let include_summaries =
+      device_command_admission_tx.is_some() && buffer_ids.len() <= MAX_SUMMARIES;
 
     // Device-command results advertise a single complete byte count, so they cannot omit a
     // requested buffer. Ordinary trigger uploads may still proceed with their eligible subset.
@@ -467,6 +475,17 @@ impl BufferUploadManager {
           &buffer,
         )?;
 
+        let snapshot = buffer.overwrite_snapshot();
+        let drained_at = OffsetDateTime::now_utc();
+        if include_summaries {
+          buffer_summaries.push((
+            buffer.instance_id(),
+            self
+              .pending_trigger_uploads
+              .accounting
+              .summary(&buffer_id, &buffer, snapshot),
+          ));
+        }
         self.active_trigger_uploads.insert(buffer_id.clone());
         eligible_buffer_ids.push(buffer_id.clone());
 
@@ -474,7 +493,7 @@ impl BufferUploadManager {
           .logging
           .log_internal(&format!("starting trigger upload for buffer {buffer_id:?}"));
 
-        scheduled_consumers.push((buffer_id, trigger_consumer));
+        scheduled_consumers.push((buffer_id, trigger_consumer, snapshot, drained_at));
       } else {
         log::debug!("ignoring upload for {buffer_id}, unknown buffer");
       }
@@ -484,7 +503,7 @@ impl BufferUploadManager {
       Some(metadata)
     } else if let Some(command_id) = command_stream_id.as_deref() {
       let mut total_result_bytes = 0u64;
-      for (_, trigger_consumer) in &scheduled_consumers {
+      for (_, trigger_consumer, ..) in &scheduled_consumers {
         total_result_bytes = total_result_bytes
           .checked_add(trigger_consumer.device_command_payload_bytes()?)
           .ok_or_else(|| anyhow::anyhow!("device command result bytes overflow"))?;
@@ -498,7 +517,7 @@ impl BufferUploadManager {
     };
     if let Some(metadata) = &device_command_upload {
       trigger_upload_source = PersistedTriggerUploadSource::RemoteDeviceCommand(metadata.clone());
-      for (_, trigger_consumer) in &mut scheduled_consumers {
+      for (_, trigger_consumer, ..) in &mut scheduled_consumers {
         trigger_consumer.set_device_command_upload(metadata.clone());
       }
     }
@@ -558,6 +577,7 @@ impl BufferUploadManager {
       if device_command_admission_tx
         .send(DeviceCommandUploadAdmission {
           total_result_bytes: metadata.total_result_bytes,
+          buffer_summaries,
           start_upload_tx,
         })
         .is_err()
@@ -594,11 +614,11 @@ impl BufferUploadManager {
 
     let scheduled_consumers = scheduled_consumers
       .into_iter()
-      .map(|(buffer_id, trigger_consumer)| {
+      .map(|(buffer_id, trigger_consumer, snapshot, drained_at)| {
         let shutdown_trigger = ComponentShutdownTrigger::default();
         let shutdown = shutdown_trigger.make_shutdown();
         self.shutdowns.insert(buffer_id.clone(), shutdown_trigger);
-        (buffer_id, trigger_consumer, shutdown)
+        (buffer_id, trigger_consumer, shutdown, snapshot, drained_at)
       })
       .collect::<Vec<_>>();
     let scheduled_buffer_ids = scheduled_consumers
@@ -683,7 +703,9 @@ impl BufferUploadManager {
       }
 
       let mut buffer_upload_completions = vec![];
-      for (buffer_id, trigger_consumer, shutdown) in scheduled_consumers {
+      for (buffer_id, trigger_consumer, shutdown, snapshot, drained_at) in scheduled_consumers {
+        let accounting = pending_trigger_uploads.accounting.clone();
+        let ring = trigger_consumer.buffer.clone();
         let upload_complete_tx = trigger_upload_complete_tx.clone();
         let buffer_id_clone = buffer_id.clone();
         let internal_logger = logging.clone();
@@ -694,7 +716,15 @@ impl BufferUploadManager {
           async move {
             // Handle the error here so that we can fire the complete message even on failure.
             let upload_completed = match trigger_consumer.run().await {
-              Ok((logs_count, output_truncated)) => {
+              Ok((logs_count, output_truncated, consumed)) => {
+                if consumed {
+                  // This publishes the per-buffer baseline in memory. Aggregate completion or
+                  // the next registry write persists it. If a sibling stalls or fails and the
+                  // SDK restarts before another write, this drain can be lost even if the SDK
+                  // checkpointed overwrites against it. Recovery ignores mismatched drain IDs.
+                  // We accept that gap rather than add a registry write to each buffer completion.
+                  accounting.drained(&buffer_id_clone, &ring, snapshot, drained_at);
+                }
                 internal_logger.log_internal(&format!(
                   "completed trigger upload for buffer {buffer_id_clone:?}, uploaded logs count: \
                    {logs_count:?}",
@@ -888,7 +918,10 @@ impl BufferUploadManager {
       },
       BufferEvent::TriggerBufferCreated(id, buffer) => {
         log::debug!("registering new trigger buffer {id}");
-
+        self.accounting_baselines_dirty |= self
+          .pending_trigger_uploads
+          .accounting
+          .register_ring(id, buffer);
         self.trigger_buffers.insert(id.clone(), buffer.clone());
       },
       // When a buffer is removed, cancel the consumption task for this buffer.
@@ -902,6 +935,7 @@ impl BufferUploadManager {
 
         // TODO(snowp): Consider terminating the upload task for a buffer if it gets removed.
         self.trigger_buffers.remove(id);
+        self.accounting_baselines_dirty |= self.pending_trigger_uploads.accounting.remove(id);
       },
       BufferEvent::StreamBufferAdded(buffer) => {
         log::debug!("initializing stream buffer consumer");
@@ -936,11 +970,17 @@ impl BufferUploadManager {
         }
       },
       BufferEvent::TriggerBufferConfigUpdated(configured_trigger_buffer_ids) => {
+        let configured = configured_trigger_buffer_ids.iter().cloned().collect();
+        self.accounting_baselines_dirty |=
+          self.pending_trigger_uploads.accounting.retain(&configured);
+        if std::mem::take(&mut self.accounting_baselines_dirty) {
+          self
+            .pending_trigger_uploads
+            .persist_accounting_baselines()
+            .await;
+        }
         self
-          .recover_pending_trigger_uploads(
-            configured_trigger_buffer_ids.iter().cloned().collect(),
-            trigger_upload_complete_tx,
-          )
+          .recover_pending_trigger_uploads(configured, trigger_upload_complete_tx)
           .await?;
       },
     }
@@ -1671,6 +1711,7 @@ struct CompleteBufferUpload {
   device_command_upload: Option<DeviceCommandUploadMetadata>,
   has_marked_uploading_from_buffer: bool,
   pending_batch_reads: usize,
+  consumed: bool,
   artifact_store: TriggerUploadArtifactStore,
   buffer: Arc<Buffer>,
   output_truncated: bool,
@@ -1758,6 +1799,7 @@ impl CompleteBufferUpload {
       device_command_upload: None,
       has_marked_uploading_from_buffer: false,
       pending_batch_reads: 0,
+      consumed: false,
       artifact_store,
       buffer,
       output_truncated: false,
@@ -1783,7 +1825,7 @@ impl CompleteBufferUpload {
     self.device_command_upload = Some(metadata);
   }
 
-  async fn run(mut self) -> anyhow::Result<(u64, bool)> {
+  async fn run(mut self) -> anyhow::Result<(u64, bool, bool)> {
     log::debug!("starting trigger consumption task");
 
     // TODO(snowp): Consider tokio::task::yield_now to avoid starving other tasks if the batch size
@@ -1813,6 +1855,7 @@ impl CompleteBufferUpload {
               self.old_logs_dropped.inc();
               self.output_truncated = true;
               self.consumer.finish_read()?;
+              self.consumed = true;
               continue;
             }
           }
@@ -1846,7 +1889,7 @@ impl CompleteBufferUpload {
           self.flush_persisted_batches().await?;
 
           log::debug!("trigger upload complete, sent {total_logs} logs");
-          return Ok((total_logs, self.output_truncated));
+          return Ok((total_logs, self.output_truncated, self.consumed));
         },
         // Unexpected error, bubble up.
         Err(e) => return Err(e.into()),
@@ -1926,6 +1969,7 @@ impl CompleteBufferUpload {
       )
       .await?;
     self.consumer.finish_reads(self.pending_batch_reads)?;
+    self.consumed = true;
     self.pending_batch_reads = 0;
 
     let batch = self
@@ -2095,6 +2139,7 @@ impl CompleteBufferUpload {
 
     if matched_logs != 0 {
       self.consumer.finish_reads(matched_logs)?;
+      self.consumed = true;
       log::debug!(
         "discarded {matched_logs} buffered logs already uploaded from recovered trigger artifact"
       );

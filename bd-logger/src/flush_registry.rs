@@ -9,6 +9,7 @@
 #[path = "./flush_registry_test.rs"]
 mod flush_registry_test;
 
+use crate::buffer_accounting::{BufferAccounting, DrainBaseline};
 use crate::trigger_upload_artifact::TRIGGER_UPLOAD_ARTIFACTS_DIRECTORY;
 use bd_api::{DeviceCommandUploadMetadata, TriggerUploadSource, TriggerUploadStreaming};
 use bd_client_common::file::{
@@ -219,6 +220,8 @@ impl PersistedTriggerUploadStreaming {
 struct PendingTriggerUploadsSnapshot {
   #[field(id = 1)]
   uploads: Vec<PersistedTriggerUploadRecord>,
+  #[field(id = 2)]
+  drain_baselines: Vec<DrainBaseline>,
 }
 
 impl PendingTriggerUploadsSnapshot {
@@ -544,19 +547,18 @@ struct Inner {
 pub struct PendingTriggerUploadsStore {
   inner: Arc<Mutex<Inner>>,
   state_path: Arc<PathBuf>,
+  pub(crate) accounting: Arc<BufferAccounting>,
 }
 
 impl PendingTriggerUploadsStore {
   pub fn new(sdk_directory: impl AsRef<Path>) -> Self {
+    let directory = sdk_directory.as_ref().join("state").join("logger");
     Self {
       inner: Arc::new(Mutex::new(Inner::default())),
-      state_path: Arc::new(
-        sdk_directory
-          .as_ref()
-          .join("state")
-          .join("logger")
-          .join(PENDING_TRIGGER_UPLOADS_FILE_NAME),
-      ),
+      state_path: Arc::new(directory.join(PENDING_TRIGGER_UPLOADS_FILE_NAME)),
+      accounting: Arc::new(BufferAccounting::new(
+        directory.join("buffer_accounting.1.pb"),
+      )),
     }
   }
 
@@ -574,12 +576,12 @@ impl PendingTriggerUploadsStore {
 
   pub async fn upsert_durably(&self, upload: PersistedTriggerUpload) -> anyhow::Result<()> {
     let mut inner = self.inner.lock().await;
-    Self::ensure_loaded(&self.state_path, &mut inner).await;
+    self.ensure_loaded(&mut inner).await;
 
     let mut uploads = inner.uploads.clone();
     uploads.retain(|existing| existing.id != upload.id);
     uploads.push(upload);
-    Self::persist(&self.state_path, &uploads).await?;
+    self.persist(&uploads).await?;
     inner.uploads = uploads;
     Ok(())
   }
@@ -588,6 +590,11 @@ impl PendingTriggerUploadsStore {
     self
       .mutate(|uploads| uploads.retain(|existing| existing.id != id))
       .await;
+  }
+
+  /// Persist a known buffer replacement or removal without changing pending uploads.
+  pub async fn persist_accounting_baselines(&self) {
+    self.mutate(|_| {}).await;
   }
 
   pub async fn mark_uploading(&self, id: &str, buffer_id: &str) {
@@ -720,24 +727,24 @@ impl PendingTriggerUploadsStore {
 
   pub async fn pending_uploads(&self) -> Vec<PersistedTriggerUpload> {
     let mut inner = self.inner.lock().await;
-    Self::ensure_loaded(&self.state_path, &mut inner).await;
+    self.ensure_loaded(&mut inner).await;
     inner.uploads.clone()
   }
 
   pub async fn pending_upload(&self, id: &str) -> Option<PersistedTriggerUpload> {
     let mut inner = self.inner.lock().await;
-    Self::ensure_loaded(&self.state_path, &mut inner).await;
+    self.ensure_loaded(&mut inner).await;
     inner.uploads.iter().find(|upload| upload.id == id).cloned()
   }
 
   async fn mutate(&self, mutate: impl FnOnce(&mut Vec<PersistedTriggerUpload>)) {
     let mut inner = self.inner.lock().await;
-    Self::ensure_loaded(&self.state_path, &mut inner).await;
+    self.ensure_loaded(&mut inner).await;
     mutate(&mut inner.uploads);
 
     // Keep the in-memory mirror and on-disk snapshot coupled under the same mutex so every public
     // mutation either persists the new state or logs a warning about the failed durability step.
-    if let Err(e) = Self::persist(&self.state_path, &inner.uploads).await {
+    if let Err(e) = self.persist(&inner.uploads).await {
       log::warn!(
         "failed to persist pending trigger uploads to {}: {e}",
         self.state_path.display()
@@ -745,26 +752,28 @@ impl PendingTriggerUploadsStore {
     }
   }
 
-  async fn ensure_loaded(state_path: &Path, inner: &mut Inner) {
+  async fn ensure_loaded(&self, inner: &mut Inner) {
     if !inner.loaded {
       // The store is lazy-loaded because most processes only need this state when recovery or a
       // trigger upload first touches it. After the first load, the mutex-protected in-memory copy
       // is treated as the working set for the remainder of the process.
-      inner.uploads = Self::load(state_path).await;
+      let snapshot = Self::load(&self.state_path).await;
+      self.accounting.restore_baselines(snapshot.drain_baselines);
+      inner.uploads = snapshot.uploads.into_iter().map(Into::into).collect();
       inner.loaded = true;
     }
   }
 
-  async fn load(state_path: &Path) -> Vec<PersistedTriggerUpload> {
-    let loaded: anyhow::Result<Vec<PersistedTriggerUpload>> = async {
+  async fn load(state_path: &Path) -> PendingTriggerUploadsSnapshot {
+    let loaded: anyhow::Result<PendingTriggerUploadsSnapshot> = async {
       let Some(snapshot) =
         read_compressed_protobuf_file_if_exists::<PendingTriggerUploadsSnapshot>(state_path)
           .await?
       else {
-        return Ok(Vec::new());
+        return Ok(PendingTriggerUploadsSnapshot::default());
       };
       snapshot.validate()?;
-      Ok(snapshot.uploads.into_iter().map(Into::into).collect())
+      Ok(snapshot)
     }
     .await;
 
@@ -785,15 +794,17 @@ impl PendingTriggerUploadsStore {
             .join(TRIGGER_UPLOAD_ARTIFACTS_DIRECTORY),
         )
         .await;
-        Vec::new()
+        PendingTriggerUploadsSnapshot::default()
       },
     }
   }
 
-  async fn persist(state_path: &Path, uploads: &[PersistedTriggerUpload]) -> anyhow::Result<()> {
+  async fn persist(&self, uploads: &[PersistedTriggerUpload]) -> anyhow::Result<()> {
+    let drain_baselines = self.accounting.baselines();
+    let state_path = &self.state_path;
     // An empty registry deletes the snapshot entirely so the absence of the file means "no pending
     // uploads" without requiring a serialized empty protobuf.
-    if uploads.is_empty() {
+    if uploads.is_empty() && drain_baselines.is_empty() {
       return delete_file_if_exists_async(state_path).await;
     }
 
@@ -801,6 +812,7 @@ impl PendingTriggerUploadsStore {
       state_path,
       &PendingTriggerUploadsSnapshot {
         uploads: uploads.iter().map(Into::into).collect(),
+        drain_baselines,
       },
     )
     .await

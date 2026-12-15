@@ -132,6 +132,7 @@ impl RingBufferProducer for ProducerImpl {
       &parent.common_ring_buffer.conditions,
       &temp_reservation_data,
       block,
+      |_| {},
     )?;
     if oldest_before_write != *common_ring_buffer.next_read_start() {
       parent.notify_oldest_record(&mut common_ring_buffer)?;

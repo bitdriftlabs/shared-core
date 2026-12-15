@@ -3771,14 +3771,22 @@ async fn restored_remote_streaming_waits_for_durable_flush_completion() {
     .await;
   workflows_engine.log_destination_buffer_ids = TinySet::from(["trigger_buffer_id".into()]);
 
-  let result = workflows_engine.process_log(TestLog::new("ordinary log"));
+  // Inspect before the engine sees a log from the new SDK session. The pending route still
+  // redirects matching logs despite being started by session-1.
+  assert_eq!(
+    workflows_engine
+      .routed_trigger_buffers("session-2")
+      .collect::<Vec<_>>(),
+    ["trigger_buffer_id"]
+  );
+  let result = workflows_engine.process_log(TestLog::new("ordinary log").with_session("session-2"));
   assert_eq!(
     result.log_destination_buffer_ids,
     Cow::Owned(TinySet::from(["continuous_buffer_id".into()]))
   );
   assert_eq!(1, workflows_engine.state.streaming_actions.len());
 
-  let result = workflows_engine.process_log(TestLog::new("ordinary log"));
+  let result = workflows_engine.process_log(TestLog::new("ordinary log").with_session("session-2"));
   assert_eq!(
     result.log_destination_buffer_ids,
     Cow::Owned(TinySet::from(["continuous_buffer_id".into()]))
@@ -3787,7 +3795,11 @@ async fn restored_remote_streaming_waits_for_durable_flush_completion() {
 
   restored_pending_flush_state.mark_completed(&flush_id);
 
-  let result = workflows_engine.process_log(TestLog::new("ordinary log"));
+  assert_eq!(
+    workflows_engine.routed_trigger_buffers("session-2").next(),
+    None
+  );
+  let result = workflows_engine.process_log(TestLog::new("ordinary log").with_session("session-2"));
   assert_eq!(
     result.log_destination_buffer_ids,
     Cow::Owned(TinySet::from(["trigger_buffer_id".into()]))

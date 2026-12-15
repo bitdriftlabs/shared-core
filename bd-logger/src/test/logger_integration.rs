@@ -64,6 +64,7 @@ use bd_proto::protos::client::api::log_upload_intent_request::Intent_type;
 use bd_proto::protos::client::api::{
   ApiResponse,
   ArtifactPayloadEncoding,
+  BufferDumpSummary,
   ClientStateUpdate,
   ConfigurationUpdateAck,
   DebugDataRequest,
@@ -80,7 +81,11 @@ use bd_proto::protos::config::v1::config::log_matcher::{
   Match_type,
   base_log_matcher,
 };
-use bd_proto::protos::config::v1::config::{BufferConfigList, LogMatcher as BufferLogMatcher};
+use bd_proto::protos::config::v1::config::{
+  BufferConfig,
+  BufferConfigList,
+  LogMatcher as BufferLogMatcher,
+};
 use bd_proto::protos::filter::filter::Filter;
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::log::CompressedContents;
@@ -145,7 +150,7 @@ use bd_test_helpers::workflow::{
 };
 use bd_test_helpers::{RecordingErrorReporter, field_value, set_field};
 use bd_time::test::TestTicker;
-use bd_time::{OffsetDateTimeExt, TestTimeProvider};
+use bd_time::{OffsetDateTimeExt, TestTimeProvider, TimestampExt as _};
 use debug_data_request::workflow_transition_debug_data::Transition_type;
 use debug_data_request::{WorkflowDebugData, WorkflowStateDebugData};
 use flate2::write::ZlibDecoder;
@@ -2899,6 +2904,228 @@ fn remote_buffer_upload() {
 #[test]
 fn buffer_dump_device_command_uploads_and_reports_terminal_context() {
   assert_buffer_dump_result(false);
+}
+
+#[test]
+fn buffer_dump_reports_independent_drains_and_exact_same_run_overwrites() {
+  let mut setup = Setup::new();
+  let payload = "x".repeat(3_000);
+  let buffers = [
+    BufferConfigBuilder {
+      name: "rotating",
+      buffer_type: Type::TRIGGER,
+      filter: Some(match_message(&payload)),
+      non_volatile_size: 4_096,
+      volatile_size: 3_700,
+    }
+    .build(),
+    BufferConfigBuilder {
+      name: "other",
+      buffer_type: Type::TRIGGER,
+      filter: Some(match_message("other history")),
+      non_volatile_size: 4_096,
+      volatile_size: 3_700,
+    }
+    .build(),
+  ];
+  assert!(
+    setup
+      .send_configuration_update(configuration_update_from_parts(
+        "accounting",
+        ConfigurationUpdateParts {
+          buffer_config: buffers.to_vec(),
+          workflows: make_workflow_config_flushing_buffer(
+            "rotating",
+            message_equals("drain rotating")
+          ),
+          ..Default::default()
+        },
+      ))
+      .is_none()
+  );
+
+  let write = |setup: &Setup, message: &str| {
+    setup.log_then_flush(
+      log_level::DEBUG,
+      LogType::NORMAL,
+      message.to_owned().into(),
+      [].into(),
+      [].into(),
+    );
+  };
+  write(&setup, &payload);
+  let workflow_drain_started = OffsetDateTime::now_utc().unix_timestamp_micros();
+  write(&setup, "drain rotating");
+  let upload = setup
+    .server
+    .blocking_next_log_upload()
+    .expect("workflow upload");
+  assert_eq!(upload.buffer_id(), "rotating");
+  assert!(upload.logs().iter().any(|log| log.message() == payload));
+  setup.wait_for_trigger_buffer_upload_completion("rotating");
+  let workflow_drain_finished = OffsetDateTime::now_utc().unix_timestamp_micros();
+
+  write(&setup, "other history");
+  setup
+    .current_api_stream()
+    .blocking_stream_action(StreamAction::FlushBuffers(vec!["other".into()]));
+  assert_eq!(
+    setup.server.blocking_next_log_upload().unwrap().buffer_id(),
+    "other"
+  );
+  setup.wait_for_trigger_buffer_upload_completion("other");
+
+  // Only one of these payloads fits on disk. Flush between writes so the two evictions
+  // happen in the disk ring, rather than dropping records in the RAM writer.
+  for _ in 0 .. 3 {
+    write(&setup, &payload);
+  }
+  let (bytes, summaries) = dump_accounting(&mut setup, &buffers);
+  assert!(bytes > 0);
+  assert_eq!(
+    setup
+      .server
+      .blocking_next_log_upload()
+      .unwrap()
+      .logs()
+      .len(),
+    1
+  );
+  let rotating = &summaries["rotating"];
+  assert_eq!(rotating.records_overwritten_since_last_drain, Some(2));
+  let workflow_drain = rotating
+    .last_drained_at
+    .as_ref()
+    .unwrap()
+    .to_offset_date_time();
+  assert!(
+    (workflow_drain_started ..= workflow_drain_finished)
+      .contains(&workflow_drain.unix_timestamp_micros())
+  );
+  assert!(summaries["other"].last_drained_at.is_some());
+  assert_eq!(
+    summaries["other"].records_overwritten_since_last_drain,
+    Some(0)
+  );
+
+  let (bytes, empty) = dump_accounting(&mut setup, &buffers);
+  assert_eq!(bytes, 0);
+  assert_eq!(empty["other"], summaries["other"]);
+  assert_ne!(empty["rotating"].last_drained_at, rotating.last_drained_at);
+  assert_eq!(
+    empty["rotating"].records_overwritten_since_last_drain,
+    Some(0)
+  );
+  let (next_bytes, next_empty) = dump_accounting(&mut setup, &buffers);
+  assert_eq!(next_bytes, 0);
+  assert_eq!(
+    next_empty, empty,
+    "empty dumps must not move either baseline"
+  );
+}
+
+fn dump_accounting(
+  setup: &mut Setup,
+  buffers: &[BufferConfig],
+) -> (u64, HashMap<String, BufferDumpSummary>) {
+  let id = uuid::Uuid::new_v4().to_string();
+  assert!(
+    setup
+      .send_configuration_update(configuration_update(
+        &id,
+        StateOfTheWorld {
+          buffer_config_list: Some(BufferConfigList {
+            buffer_config: buffers.to_vec(),
+            ..Default::default()
+          })
+          .into(),
+          bdtail_configuration: Some(BdTailConfigurations {
+            active_streams: vec![BdTailStream {
+              stream_id: id.clone().into(),
+              device_command: Some(DeviceCommandRequest {
+                command_id: id.clone().into(),
+                command_selector: Some(
+                  builtin_command_selector(WellKnownCommandType::DUMP_DEVICE_BUFFER).unwrap()
+                )
+                .into(),
+                ..Default::default()
+              })
+              .into(),
+              ..Default::default()
+            }],
+            ..Default::default()
+          })
+          .into(),
+          ..Default::default()
+        },
+      ))
+      .is_none()
+  );
+  let accepted = setup.server.blocking_next_device_command_update().unwrap();
+  assert_eq!(accepted.command_id, id);
+  let Some(device_command_update::Update_type::Accepted(accepted)) = accepted.update_type else {
+    panic!("expected dump acceptance");
+  };
+  let completed = setup.server.blocking_next_device_command_update().unwrap();
+  assert_eq!(completed.command_id, id);
+  let Some(device_command_update::Update_type::Completed(completed)) = completed.update_type else {
+    panic!("expected dump completion");
+  };
+  let ids: Vec<_> = buffers.iter().map(|buffer| buffer.id.as_str()).collect();
+  setup.wait_for_trigger_buffer_upload_completions(&ids);
+  let summaries = completed.context.unwrap().buffer_dump_summaries;
+  assert_eq!(summaries.len(), buffers.len());
+  (
+    accepted.total_result_bytes.unwrap(),
+    summaries
+      .into_iter()
+      .map(|row| (row.buffer_id.clone(), row))
+      .collect(),
+  )
+}
+
+#[test]
+fn blocking_flush_finishes_while_accounting_checkpoint_is_paused() {
+  let mut setup = Setup::new();
+  let buffers = [default_buffer_config(
+    Type::TRIGGER,
+    Some(match_message("drain me")),
+  )];
+  assert!(
+    setup
+      .send_configuration_update(configuration_update_from_parts(
+        "accounting",
+        ConfigurationUpdateParts {
+          buffer_config: buffers.to_vec(),
+          ..Default::default()
+        },
+      ))
+      .is_none()
+  );
+  setup.log_then_flush(
+    log_level::DEBUG,
+    LogType::NORMAL,
+    "drain me".into(),
+    [].into(),
+    [].into(),
+  );
+  let (bytes, _) = dump_accounting(&mut setup, &buffers);
+  assert!(bytes > 0);
+
+  let paused = setup.pause_next_buffer_checkpoint();
+  setup
+    .logger_handle
+    .flush_state_with_result(Block::No)
+    .unwrap();
+  let resume = paused
+    .recv_timeout(5.std_seconds())
+    .expect("checkpoint worker reached gate");
+  let flush_result = setup.logger_handle.flush_state_with_result(Block::Yes {
+    timeout: 5.std_seconds(),
+    poll_callback: None,
+  });
+  resume.send(()).expect("checkpoint worker still paused");
+  flush_result.expect("blocking flush must not wait for the accounting worker");
 }
 
 #[test]
