@@ -28,18 +28,12 @@ On persistent startup (`Store::persistent`):
 3. `FeatureFlagExposure` is cleared for the new process.
 4. `System` scope is not blanket-cleared by this startup path.
 
-Step 3 has two forms. When `Store::from_runtime` opens a persistent store with
-`state.process_start_marker_enabled` set (the default), it appends one `System/ps` entry holding the
-caller's fresh launch ID, and replay drops earlier flags when it reaches that entry (see
-"Process-Start Marker" in `bd-versioned-kv/VERSIONED_FORMAT.md`). With the flag off, startup
-appends one tombstone per flag instead. The old flags leave the compacted state before the marker is
-appended, so the marker is rejected for capacity only when system state alone (nearly) fills the
-journal; the flags then usually stay live, as they would if tombstones failed. A journal I/O
-failure moves the store to in-memory mode; if the marker could not be written, the flags are then
-cleared without one. The flag is read from the runtime configuration cached by the previous run, so
-a change applies from the next launch after the SDK receives it. Readers of uploaded state snapshots must apply the marker as a reset, or
-they keep the previous process's flags. `Store::persistent` and the other constructors always use
-tombstones.
+Step 3 has two forms. By default, `Store::from_runtime` appends one `System/ps` marker with a fresh
+launch ID, and replay drops the older flags when it reaches it (see "Process-Start Marker" in
+`bd-versioned-kv/VERSIONED_FORMAT.md`); readers of uploaded snapshots must apply the same rule.
+Turning off `state.process_start_marker_enabled` switches startup back to one tombstone per flag,
+from the launch after the SDK receives the change. `Store::persistent` and the other constructors
+always use tombstones.
 
 If persistent initialization fails, `persistent_or_fallback` falls back to in-memory storage and
 returns `fallback_occurred = true`.

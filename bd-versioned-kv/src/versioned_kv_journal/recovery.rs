@@ -539,17 +539,12 @@ fn replay_journal_to_timestamp(
         }
 
         offset += bytes_read;
-        // Like store replay, drop only flags older than the marker, and treat a malformed marker
-        // as an ordinary entry. A copy of the marker in a later journal's compacted state then
-        // keeps the flags written after the launch.
-        match ProcessStart::from_journal_entry(frame.scope, frame.key, &frame.payload) {
-          Ok(Some(_)) => {
-            map.retain(|(scope, _), value| {
-              *scope != Scope::FeatureFlagExposure || value.timestamp >= frame.timestamp_micros
-            });
-          },
-          Ok(None) => {},
-          Err(e) => log::debug!("ignoring malformed process-start entry: {e}"),
+        // Like store replay, drop only flags older than the marker. A copy of the marker in a
+        // later journal's compacted state then keeps the flags written after the launch.
+        if ProcessStart::is_reserved(frame.scope, frame.key) {
+          map.retain(|(scope, _), value| {
+            *scope != Scope::FeatureFlagExposure || value.timestamp >= frame.timestamp_micros
+          });
         }
 
         if frame.payload.value_type.is_none() {

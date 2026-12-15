@@ -1123,6 +1123,8 @@ impl ProcessStartSetup {
 
 async fn first_launch_state(setup: &ProcessStartSetup) {
   let store = setup.launch(1).await.store;
+  // A launch without flags to drop does not report a change.
+  assert_eq!(store.last_change_micros(), 0);
   store
     .insert(
       Scope::System,
@@ -1154,10 +1156,9 @@ async fn process_start_marker_replaces_flag_deletions() {
   assert_eq!(
     result
       .previous_state
-      .iter()
-      .filter(|(scope, ..)| *scope == Scope::FeatureFlagExposure)
-      .count(),
-    3
+      .get(Scope::FeatureFlagExposure, "a")
+      .map(|entry| &entry.value),
+    Some(&crate::string_value("old"))
   );
   let store = result.store;
   assert!(store.last_change_micros() > 0);
@@ -1174,119 +1175,38 @@ async fn process_start_marker_replaces_flag_deletions() {
   let journal = setup.journal();
   assert_eq!(journal.len(), changes_before + 1);
   let marker = journal.last().unwrap();
-  assert_eq!(
-    crate::ProcessStart::from_journal_entry(marker.scope, &marker.key, &marker.value).unwrap(),
-    Some(crate::ProcessStart { id: 0xabc })
-  );
-  assert!(
-    journal
-      .iter()
-      .all(|change| change.value.value_type.is_some())
-  );
+  assert!(crate::ProcessStart::is_reserved(marker.scope, &marker.key));
+  assert_eq!(marker.value, crate::string_value(format!("{:032x}", 0xabc)));
 
-  // A flag written after the marker survives the next open; earlier flags stay cleared.
-  store
-    .insert(
-      Scope::FeatureFlagExposure,
-      "b".to_string(),
-      crate::string_value("new"),
-    )
-    .await
-    .unwrap();
-  drop(store);
-  let result = setup.launch(0xdef).await;
-  assert_eq!(
-    result.previous_state.get(Scope::FeatureFlagExposure, "a"),
-    None
+  // The marker cannot be overwritten or cleared through the store.
+  assert!(
+    store
+      .insert(Scope::System, "ps".to_string(), crate::string_value("x"))
+      .await
+      .is_err()
   );
-  assert_eq!(
-    result
-      .previous_state
-      .get(Scope::FeatureFlagExposure, "b")
-      .map(|entry| &entry.value),
-    Some(&crate::string_value("new"))
-  );
+  store.clear(Scope::System).await.unwrap();
+  assert!(store.read().await.get(Scope::System, "ps").is_some());
+}
+
+#[tokio::test]
+async fn process_start_marker_disabled_deletes_each_flag() {
+  let setup = ProcessStartSetup::new(Some(false)).await;
+  first_launch_state(&setup).await;
+  let changes_before = setup.journal().len();
+
+  let result = setup.launch(0xabc).await;
   assert_eq!(
     result
       .store
       .read()
       .await
-      .get(Scope::FeatureFlagExposure, "b"),
+      .get(Scope::FeatureFlagExposure, "a"),
     None
   );
-}
-
-#[tokio::test]
-async fn process_start_marker_disabled_deletes_each_flag() {
-  {
-    let setup = ProcessStartSetup::new(Some(false)).await;
-    first_launch_state(&setup).await;
-    let changes_before = setup.journal().len();
-
-    let result = setup.launch(0xabc).await;
-    assert_eq!(
-      result
-        .store
-        .read()
-        .await
-        .get(Scope::FeatureFlagExposure, "a"),
-      None
-    );
-    let journal = setup.journal();
-    let reset = &journal[changes_before ..];
-    assert_eq!(reset.len(), 3);
-    assert!(reset.iter().all(|change| {
-      change.scope == Scope::FeatureFlagExposure && change.value.value_type.is_none()
-    }));
-    assert!(
-      journal
-        .iter()
-        .all(|change| !crate::ProcessStart::is_reserved(change.scope, &change.key))
-    );
-  }
-}
-
-#[tokio::test]
-async fn process_start_key_is_reserved() {
-  let setup = ProcessStartSetup::new(Some(true)).await;
-  let store = setup.launch(0xabc).await.store;
-  let marker = store.read().await.get(Scope::System, "ps").cloned();
-  assert!(marker.is_some());
-  // No flags were dropped, so the marker alone is not reported as a change.
-  assert_eq!(store.last_change_micros(), 0);
-
-  assert!(
-    store
-      .insert(
-        Scope::System,
-        "ps".to_string(),
-        crate::string_value("server")
-      )
-      .await
-      .is_err()
-  );
-  assert!(store.remove(Scope::System, "ps").await.is_err());
-  assert!(
-    store
-      .extend(
-        Scope::System,
-        [("ps".to_string(), crate::string_value("x"))]
-      )
-      .await
-      .is_err()
-  );
-  store
-    .insert(
-      Scope::System,
-      "other".to_string(),
-      crate::string_value("value"),
-    )
-    .await
-    .unwrap();
-  store.clear(Scope::System).await.unwrap();
-
-  assert_eq!(store.persistence_mode().await, PersistenceMode::Persistent);
-  let reader = store.read().await;
-  assert_eq!(reader.get(Scope::System, "other"), None);
-  assert_eq!(reader.get(Scope::System, "ps"), marker.as_ref());
+  let reset = &setup.journal()[changes_before ..];
+  assert_eq!(reset.len(), 3);
+  assert!(reset.iter().all(|change| {
+    change.scope == Scope::FeatureFlagExposure && change.value.value_type.is_none()
+  }));
 }

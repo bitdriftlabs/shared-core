@@ -38,33 +38,10 @@ impl ProcessStart {
   }
 
   /// Whether `scope` and `key` name the reserved process-start entry, which only
-  /// [`crate::VersionedKVStore::start_process`] may write.
+  /// [`crate::VersionedKVStore::start_process`] may write. Replay treats every such entry as a
+  /// reset; its value is informational.
   #[must_use]
   pub fn is_reserved(scope: Scope, key: &str) -> bool {
     scope == Scope::System && key == PROCESS_START_KEY
-  }
-
-  /// Read a process-start boundary. Ordinary state entries return `None`.
-  ///
-  /// # Errors
-  /// Returns an error if a reserved process-start entry lacks a valid launch ID.
-  pub fn from_journal_entry(
-    scope: Scope,
-    key: &str,
-    value: &StateValue,
-  ) -> anyhow::Result<Option<Self>> {
-    if !Self::is_reserved(scope, key) {
-      return Ok(None);
-    }
-    let Some(Value_type::StringValue(id)) = value.value_type.as_ref() else {
-      anyhow::bail!("process-start entry is missing its launch ID");
-    };
-    anyhow::ensure!(
-      id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
-      "invalid process-start launch ID"
-    );
-    Ok(Some(Self {
-      id: u128::from_str_radix(id, 16)?,
-    }))
   }
 }

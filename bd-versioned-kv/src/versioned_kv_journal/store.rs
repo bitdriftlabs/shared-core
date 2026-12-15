@@ -399,10 +399,7 @@ impl PersistentStore {
       high_water_mark_ratio,
       time_provider,
       |scope, key, value, timestamp| {
-        if matches!(
-          ProcessStart::from_journal_entry(scope, key, value),
-          Ok(Some(_))
-        ) {
+        if ProcessStart::is_reserved(scope, key) {
           // The marker is stamped after everything the previous process left live, so only
           // older flags belong to it. Flags at or after the marker's timestamp, including ones
           // compaction placed ahead of a copied marker, belong to the current launch.

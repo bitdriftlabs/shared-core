@@ -391,47 +391,22 @@ The generation-based rotation process is designed to be resilient:
 
 ### Process-Start Marker
 
-`System/ps` is reserved. `VersionedKVStore::start_process` appends it with a string value of 32
-lowercase hex digits: a launch ID that is fresh for each process and unrelated to the OS process ID
-or the session ID. Ordinary `insert`, `extend` and `remove` calls reject the key, and `clear` skips
-it.
+`System/ps` is reserved. `VersionedKVStore::start_process` appends it at each launch with a fresh
+launch ID (32 lowercase hex digits) as its value; ordinary writes reject the key and `clear` skips
+it. Replay treats every `System/ps` entry as a reset: it drops the `FeatureFlagExposure` entries
+replayed so far whose timestamp is earlier than the marker's. Other scopes, including the session
+ID, are untouched. Flags at or after the marker's timestamp belong to the new launch and are kept
+wherever they sit in the journal, so a marker copied by compaction replays harmlessly.
 
-A reader that replays a journal applies the marker as a reset: when it reaches a marker, it drops
-every `FeatureFlagExposure` entry replayed so far whose timestamp is earlier than the marker's, then
-stores the marker like any other value. Other scopes, including the session ID, are untouched.
-Flags at or after the marker's timestamp belong to the new launch and are kept, whether they follow
-the marker or precede it (as when an older SDK, after a downgrade, compacted the journal in
-arbitrary order).
+The marker's timestamp is `max(now, floor + 1)`, so every write the previous process left live is
+earlier than it, even with a frozen or regressed clock. Two limits remain. After a reopen the floor
+is the largest timestamp in the active journal, so if the clock has also gone backwards, a deletion
+compacted away before the restart can be newer than the marker. And while the clock is behind the
+marker, state writes are clamped to it while logs keep wall-clock times, so joining logs to state by
+time misattributes them.
 
-The marker's timestamp is `max(now, floor + 1)`, where the floor is the largest timestamp the
-journal held before the launch, including the flags the marker drops. Every flag the reset should
-drop is therefore earlier than the marker. Writes after the marker stay non-decreasing and may share
-its timestamp. A clock ahead of the floor is used unchanged. If no larger timestamp exists, the
-marker is not written to the journal and the store continues in memory; only a corrupted entry
-stamped near `u64::MAX` can cause this.
-
-This guarantees only the order of state entries: a frozen or regressed clock cannot make the
-previous process's writes tie or follow the marker, except for the reopen case below. It does not
-make a regressed clock safe for readers that join state to logs by time. Until the clock passes the
-floor, every state write in the new process is clamped to the marker's timestamp, while logs keep
-their wall-clock timestamps. A
-reader that looks up a log's state by the log's timestamp then places those logs before the marker
-and applies the previous process's flags to them.
-
-After a reopen, the floor is the largest timestamp in the active journal, because the file does not
-record the floor itself. A deletion the previous process made before its last rotation, with no
-later write, is compacted away and can be newer than that floor. If the clock has also gone
-backwards, the marker and writes after it can then sort before that deletion's timestamp in archived
-journals, and a reader that orders by timestamp across journals applies the old deletion after them.
-
-Rotation copies the marker into the compacted journal with its original timestamp and launch ID, in
-no particular order. Replaying the copy again is harmless: every flag still live then was written
-after the launch, so none is earlier than the marker. Journals without a marker replay as before,
-and a malformed marker replays as an ordinary entry.
-
-Writing the marker is controlled by the `state.process_start_marker_enabled` runtime flag, on by
-default (see the `bd-state` README). With the flag off, a process start deletes each flag with its
-own tombstone.
+Turning off the `state.process_start_marker_enabled` runtime flag (on by default) switches a process
+start back to one tombstone per flag.
 
 ## Recovery and Audit
 
