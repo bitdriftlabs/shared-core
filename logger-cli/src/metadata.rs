@@ -32,6 +32,7 @@ impl bd_api::Metadata for Metadata {
     match self.platform {
       bd_api::Platform::Apple => "ios",
       bd_api::Platform::Android => "android",
+      bd_api::Platform::Web => "",
     }
     .into()
   }
@@ -73,6 +74,7 @@ impl bd_api::Metadata for Metadata {
     let build_key = match self.platform {
       bd_api::Platform::Android => "_app_version_code",
       bd_api::Platform::Apple => "_build_number",
+      bd_api::Platform::Web => return identity,
     };
     identity.insert(build_key.to_string(), self.app_version_code.clone());
     identity
