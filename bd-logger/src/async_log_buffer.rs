@@ -220,7 +220,6 @@ pub struct Sender {
   metadata_provider: Arc<dyn MetadataProvider + Send + Sync>,
   session_strategy: Arc<bd_session::Strategy>,
   device_commands: DeviceCommandRegistry,
-  buffer_checkpoint_tx: Option<mpsc::Sender<()>>,
 }
 
 impl Sender {
@@ -235,13 +234,7 @@ impl Sender {
       metadata_provider,
       session_strategy,
       device_commands,
-      buffer_checkpoint_tx: None,
     }
-  }
-
-  pub(crate) fn with_buffer_checkpoint(mut self, tx: mpsc::Sender<()>) -> Self {
-    self.buffer_checkpoint_tx = Some(tx);
-    self
   }
 
   pub(crate) fn device_commands(&self) -> &DeviceCommandRegistry {
@@ -321,14 +314,7 @@ impl Sender {
 
     match self.event_buffer.admit_flush(completion_tx) {
       FlushAdmissionOutcome::SkippedBeforeStartupGateReady => {},
-      FlushAdmissionOutcome::Admission(outcome) => {
-        admission_outcome(outcome)?;
-        // Give the checkpoint a head start before suspension, without waiting for the
-        // worker or requiring the buffer flush to finish first.
-        if let Some(tx) = &self.buffer_checkpoint_tx {
-          let _ignored = tx.try_send(());
-        }
-      },
+      FlushAdmissionOutcome::Admission(outcome) => admission_outcome(outcome)?,
     }
 
     // Wait for the processing to be completed only if passed `blocking` argument is equal to
@@ -510,6 +496,7 @@ fn workflow_generated_log(
 // a run loop in an async way.
 pub struct AsyncLogBuffer<R: LogReplay> {
   event_buffer: EventBuffer,
+  buffer_checkpoint_tx: Option<mpsc::Sender<()>>,
   event_buffer_limit_watches: EventBufferLimitWatches,
   startup_replay_delay: Option<watch::Receiver<time::Duration>>,
   config_update_rx: mpsc::Receiver<ConfigUpdate>,
@@ -715,6 +702,7 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
     (
       Self {
         event_buffer: event_buffer.clone(),
+        buffer_checkpoint_tx: None,
         event_buffer_limit_watches,
         startup_replay_delay,
 
@@ -786,6 +774,11 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
         device_commands,
       ),
     )
+  }
+
+  pub(crate) fn with_buffer_checkpoint(mut self, tx: mpsc::Sender<()>) -> Self {
+    self.buffer_checkpoint_tx = Some(tx);
+    self
   }
 
   pub(crate) fn workflow_attachment_store(&self) -> AttachmentStoreHandle {
@@ -1948,15 +1941,24 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
         };
 
         let flush_buffers_trigger = self.logging_state.flush_buffers_trigger().clone();
+        let buffer_checkpoint_tx = self.buffer_checkpoint_tx.as_ref();
         let flush_buffers = async move {
           let (sender, receiver) = bd_completion::Sender::new();
           let buffers_with_ack = BuffersWithAck::new_all_buffers(Some(sender));
           if let Err(e) = flush_buffers_trigger.send(buffers_with_ack).await {
             log::debug!("flushing state: failed to flush buffers: {e}");
+            return;
           }
 
           if let Err(e) = receiver.recv().await {
             log::debug!("flushing state: failed to wait for buffers flush: {e}");
+            return;
+          }
+
+          // Wait for RAM-to-disk eviction accounting, not for checkpoint sampling or I/O.
+          // Both kinds of SDK flush take this path, even without a caller completion handle.
+          if let Some(tx) = buffer_checkpoint_tx {
+            let _ignored = tx.try_send(());
           }
         };
 

@@ -602,23 +602,33 @@ async fn checkpoint_overwrites(
   let logger = driver.holder.logger.lock().new_logger_handle();
   let checkpoint = directory.join("state/logger/buffer_accounting.1.pb");
   assert!(!tokio::fs::try_exists(&checkpoint).await.unwrap());
-  // Separate bursts with ordered flushes so records rotate on disk, not just in RAM.
-  // After the initial drain, only non-blocking flushes may produce the checkpoint.
-  for burst in 0 .. 5 {
-    for i in 0 .. 6 {
+  // Partially fill the 12 KB disk ring: it has records to evict but hasn't
+  // overwritten any yet. The 8 KB volatile ring can stage each burst without dropping it.
+  for burst in 0 .. 2 {
+    let count = if burst == 0 { 4 } else { 2 };
+    for i in 0 .. count {
       driver.log_at(
         OffsetDateTime::now_utc(),
-        &format!("record {burst}/{i}: {}", "x".repeat(900)),
+        &format!("record {burst}/{i}: {}", "x".repeat(1000)),
         HashMap::new(),
       );
     }
-    logger.flush_state_with_result(Block::No).unwrap();
+    driver.flush().await.unwrap();
   }
+  assert!(!tokio::fs::try_exists(&checkpoint).await.unwrap());
+  // One flush must capture the evictions caused by this burst. Wait for the checkpoint
+  // without requesting another flush, which could hide a missed notification.
+  for i in 0 .. 6 {
+    driver.log_at(
+      OffsetDateTime::now_utc(),
+      &format!("record final/{i}: {}", "x".repeat(1000)),
+      HashMap::new(),
+    );
+  }
+  logger.flush_state_with_result(Block::No).unwrap();
   tokio::time::timeout(Duration::from_secs(12), async {
     while !tokio::fs::try_exists(&checkpoint).await.unwrap() {
-      // A request can sample before the corresponding flush moves records to disk.
-      tokio::time::sleep(Duration::from_millis(200)).await;
-      logger.flush_state_with_result(Block::No).unwrap();
+      tokio::time::sleep(Duration::from_millis(25)).await;
     }
   })
   .await

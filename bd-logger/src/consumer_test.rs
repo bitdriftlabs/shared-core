@@ -1449,6 +1449,15 @@ async fn persisted_trigger_upload_replays_after_restart() {
 
 #[tokio::test(start_paused = true)]
 async fn in_flight_trigger_upload_replays_after_restart() {
+  assert_in_flight_trigger_upload_replays(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_flight_trigger_upload_advances_baseline_when_it_retires_the_entire_ring() {
+  assert_in_flight_trigger_upload_replays(true).await;
+}
+
+async fn assert_in_flight_trigger_upload_replays(prefix_still_in_ring: bool) {
   let temp_directory = TempDir::with_prefix("consumertest").unwrap();
   PendingTriggerUploadsStore::new(temp_directory.path())
     .upsert(PersistedTriggerUpload {
@@ -1486,7 +1495,10 @@ async fn in_flight_trigger_upload_replays_after_restart() {
   .unwrap();
 
   let buffer_path = temp_directory.path().join("buffer");
-  let (buffer, _producer) = create_trigger_buffer(buffer_path.as_path()).await;
+  let (buffer, mut producer) = create_trigger_buffer(buffer_path.as_path()).await;
+  if prefix_still_in_ring {
+    producer.write(b"one").unwrap();
+  }
 
   let mut setup = SetupMultiConsumer::new_with_state(1, 1000, temp_directory).await;
   setup.add_trigger_buffer("buffer", buffer).await;
@@ -1511,7 +1523,13 @@ async fn in_flight_trigger_upload_replays_after_restart() {
       false,
     )
     .await;
-  assert_eq!(setup.pending_trigger_uploads().await, vec![]);
+  let registry = PendingTriggerUploadsStore::new(&setup.sdk_directory);
+  assert_eq!(registry.pending_uploads().await, vec![]);
+  assert_eq!(
+    registry.accounting.baselines().len(),
+    usize::from(prefix_still_in_ring),
+    "only replay that retires live records moves the drain baseline"
+  );
 }
 
 #[tokio::test(start_paused = true)]

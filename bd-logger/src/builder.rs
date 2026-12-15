@@ -468,8 +468,7 @@ impl LoggerBuilder {
       self.startup_replay_eligibility,
     );
     let (buffer_checkpoint_tx, buffer_checkpoint_rx) = tokio::sync::mpsc::channel(1);
-    let async_log_buffer_communication_tx =
-      async_log_buffer_communication_tx.with_buffer_checkpoint(buffer_checkpoint_tx);
+    let async_log_buffer = async_log_buffer.with_buffer_checkpoint(buffer_checkpoint_tx);
     let field_set_table = async_log_buffer.field_set_table();
     let workflow_attachment_cleanup_ready = async_log_buffer.workflow_attachment_cleanup_ready();
 

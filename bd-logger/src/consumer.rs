@@ -718,6 +718,11 @@ impl BufferUploadManager {
             let upload_completed = match trigger_consumer.run().await {
               Ok((logs_count, output_truncated, consumed)) => {
                 if consumed {
+                  // This publishes the per-buffer baseline in memory. Aggregate completion or
+                  // the next registry write persists it. If a sibling stalls or fails and the
+                  // SDK restarts before another write, this drain can be lost even if the SDK
+                  // checkpointed overwrites against it. Recovery ignores mismatched drain IDs.
+                  // We accept that gap rather than add a registry write to each buffer completion.
                   accounting.drained(&buffer_id_clone, &ring, snapshot, drained_at);
                 }
                 internal_logger.log_internal(&format!(
@@ -2134,6 +2139,7 @@ impl CompleteBufferUpload {
 
     if matched_logs != 0 {
       self.consumer.finish_reads(matched_logs)?;
+      self.consumed = true;
       log::debug!(
         "discarded {matched_logs} buffered logs already uploaded from recovered trigger artifact"
       );

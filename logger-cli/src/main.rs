@@ -155,6 +155,15 @@ async fn main() -> anyhow::Result<()> {
       })
       .await?;
     },
+    Command::Flush { non_blocking } => {
+      with_logger(&args, async |logger| {
+        logger
+          .flush(context::current(), non_blocking)
+          .await?
+          .map_err(|error| anyhow::anyhow!(error))
+      })
+      .await?;
+    },
     Command::NewSession => {
       with_logger(&args, async |logger| {
         logger.start_new_session(context::current()).await?;
