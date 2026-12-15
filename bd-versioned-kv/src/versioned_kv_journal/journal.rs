@@ -278,7 +278,7 @@ impl<'a, M: protobuf::Message> VersionedJournal<'a, M> {
           &frame.payload,
           frame.timestamp_micros,
         );
-        // A journal compacted by an older SDK need not be in timestamp order.
+        // Compacted state need not be in timestamp order.
         state.highest_timestamp = state.highest_timestamp.max(frame.timestamp_micros);
         cursor += consumed;
       } else {

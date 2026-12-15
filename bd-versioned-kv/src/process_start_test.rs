@@ -27,6 +27,46 @@ use tempfile::TempDir;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
 
+fn micros(at: time::OffsetDateTime) -> u64 {
+  u64::try_from(at.unix_timestamp_nanos() / 1_000).unwrap_or_default()
+}
+
+struct ClockSetup {
+  directory: TempDir,
+  clock: Arc<TestTimeProvider>,
+  registry: Arc<RetentionRegistry>,
+  stats: bd_client_stats_store::Scope,
+}
+
+impl ClockSetup {
+  fn new() -> anyhow::Result<Self> {
+    Ok(Self {
+      directory: TempDir::new()?,
+      clock: Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC))),
+      registry: Arc::new(RetentionRegistry::new(IntWatch::new_for_testing(0))),
+      stats: bd_client_stats_store::Collector::default().scope("test"),
+    })
+  }
+
+  async fn open(&self) -> anyhow::Result<VersionedKVStore> {
+    self.open_with(PersistentStoreConfig::default()).await
+  }
+
+  async fn open_with(&self, config: PersistentStoreConfig) -> anyhow::Result<VersionedKVStore> {
+    let (store, loss) = VersionedKVStore::new(
+      self.directory.path(),
+      "state",
+      config,
+      self.clock.clone(),
+      self.registry.clone(),
+      &self.stats,
+    )
+    .await?;
+    assert_eq!(loss, DataLoss::None);
+    Ok(store)
+  }
+}
+
 #[test]
 fn process_start_round_trips_as_one_journal_frame() -> anyhow::Result<()> {
   let start = ProcessStart { id: 0x2f };
@@ -103,7 +143,8 @@ fn recovery_treats_a_malformed_marker_as_an_ordinary_entry() -> anyhow::Result<(
 }
 
 /// After a downgrade, an older SDK compacts in arbitrary order and can write a flag set after the
-/// marker ahead of it. Replay must keep that flag while still dropping older ones.
+/// marker, even at the marker's timestamp, ahead of it. Replay keeps that flag and drops older
+/// ones.
 #[tokio::test]
 async fn marker_keeps_later_flags_compacted_ahead_of_it() -> anyhow::Result<()> {
   let start = ProcessStart { id: 9 };
@@ -118,7 +159,7 @@ async fn marker_keeps_later_flags_compacted_ahead_of_it() -> anyhow::Result<()> 
         Scope::FeatureFlagExposure,
         "later".to_string(),
         make_string_value("new"),
-        2000,
+        1000,
       ),
       (
         Scope::FeatureFlagExposure,
@@ -132,7 +173,7 @@ async fn marker_keeps_later_flags_compacted_ahead_of_it() -> anyhow::Result<()> 
   let later = (Scope::FeatureFlagExposure, "later".to_string());
   let earlier = (Scope::FeatureFlagExposure, "earlier".to_string());
 
-  let recovered = VersionedRecovery::new(vec![(&journal, 2000)])?.recover_current()?;
+  let recovered = VersionedRecovery::new(vec![(&journal, 1000)])?.recover_current()?;
   assert_eq!(recovered[&later].value, make_string_value("new"));
   assert!(!recovered.contains_key(&earlier));
 
@@ -157,58 +198,48 @@ async fn marker_keeps_later_flags_compacted_ahead_of_it() -> anyhow::Result<()> 
 }
 
 /// A journal full of the previous process's flags still admits the marker: the rotation that makes
-/// room compacts without the flags it replaces.
+/// room compacts without the flags it replaces. The marker still sorts after them, even with the
+/// clock set back.
 #[tokio::test]
 async fn process_start_fits_in_a_journal_full_of_flags() -> anyhow::Result<()> {
-  let directory = TempDir::new()?;
-  let clock = Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC)));
-  let stats = bd_client_stats_store::Collector::default().scope("test");
-  let registry = Arc::new(RetentionRegistry::new(IntWatch::new_for_testing(0)));
+  let setup = ClockSetup::new()?;
   let config = PersistentStoreConfig {
     initial_buffer_size: 4096,
     max_capacity_bytes: 4096,
     ..Default::default()
   };
-  let open = async || {
-    VersionedKVStore::new(
-      directory.path(),
-      "state",
-      config.clone(),
-      clock.clone(),
-      registry.clone(),
-      &stats,
-    )
-    .await
-  };
-  let (mut store, _) = open().await?;
+  let mut store = setup.open_with(config.clone()).await?;
   store
     .insert(Scope::System, "sid".to_string(), make_string_value("same"))
     .await?;
   let value = make_string_value(&"x".repeat(100));
-  let mut flags = 0;
-  loop {
+  let mut newest = 0;
+  for flag in 0 .. {
+    setup.clock.advance(1.seconds());
     match store
       .insert(
         Scope::FeatureFlagExposure,
-        format!("flag{flags}"),
+        format!("flag{flag}"),
         value.clone(),
       )
       .await
     {
-      Ok(_) => flags += 1,
+      Ok((timestamp, _)) => newest = timestamp,
       Err(UpdateError::CapacityExceeded) => break,
       Err(error) => return Err(error.into()),
     }
   }
-  assert!(flags > 0);
+  assert!(newest > 0);
 
-  store.start_process(ProcessStart { id: 3 }).await?;
+  setup.clock.set_time(datetime!(2026-01-01 00:00:00 UTC));
+  // The rejected last insert already claimed its timestamp, so the marker may sit further ahead.
+  let marker = store.start_process(ProcessStart { id: 3 }).await?;
+  assert!(marker > newest);
   assert_eq!(store.persistence_mode(), crate::PersistenceMode::Persistent);
   assert_eq!(store.get(Scope::FeatureFlagExposure, "flag0"), None);
   drop(store);
 
-  let (store, loss) = open().await?;
-  assert_eq!(loss, DataLoss::None);
+  let store = setup.open_with(config).await?;
   assert_eq!(store.get(Scope::FeatureFlagExposure, "flag0"), None);
   assert_eq!(
     store.get(Scope::System, "sid"),
@@ -220,10 +251,8 @@ async fn process_start_fits_in_a_journal_full_of_flags() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn reserved_key_rejects_ordinary_writes() -> anyhow::Result<()> {
-  let clock = Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC)));
-  let stats = bd_client_stats_store::Collector::default().scope("test");
-  let mut store =
-    VersionedKVStore::new_in_memory(clock, None, &stats, IntWatch::new_for_testing(0));
+  let setup = ClockSetup::new()?;
+  let mut store = setup.open().await?;
   assert!(
     store
       .insert(Scope::System, "ps".to_string(), make_string_value("x"))
@@ -243,21 +272,29 @@ async fn reserved_key_rejects_ordinary_writes() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn in_memory_process_start_preserves_flags_if_the_marker_does_not_fit() -> anyhow::Result<()>
-{
+async fn in_memory_process_start_only_clears_flags() -> anyhow::Result<()> {
   let clock = Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC)));
   let stats = bd_client_stats_store::Collector::default().scope("test");
   let mut store =
     VersionedKVStore::new_in_memory(clock, Some(48), &stats, IntWatch::new_for_testing(0));
-  let flag = make_string_value("on");
   store
-    .insert(Scope::FeatureFlagExposure, "f".to_string(), flag.clone())
+    .insert(
+      Scope::FeatureFlagExposure,
+      "f".to_string(),
+      make_string_value("on"),
+    )
     .await?;
-  assert!(matches!(
-    store.start_process(ProcessStart { id: 42 }).await,
-    Err(UpdateError::CapacityExceeded)
-  ));
-  assert_eq!(store.get(Scope::FeatureFlagExposure, "f"), Some(&flag));
+  store.start_process(ProcessStart { id: 42 }).await?;
+  assert_eq!(store.get(Scope::FeatureFlagExposure, "f"), None);
+  assert_eq!(store.get(Scope::System, "ps"), None);
+  // The freed space is available again.
+  store
+    .insert(
+      Scope::FeatureFlagExposure,
+      "f".to_string(),
+      make_string_value("on"),
+    )
+    .await?;
   Ok(())
 }
 
@@ -319,7 +356,6 @@ async fn process_start_preserves_history_and_post_reset_flags_through_rotation()
     )
     .await?;
   assert_eq!(new_timestamp, boundary);
-  assert_eq!(store.start_process(process).await?, boundary);
   drop(store);
 
   let (mut store, loss) = open().await?;
@@ -380,88 +416,9 @@ async fn process_start_preserves_history_and_post_reset_flags_through_rotation()
   Ok(())
 }
 
-fn micros(at: time::OffsetDateTime) -> u64 {
-  u64::try_from(at.unix_timestamp_nanos() / 1_000).unwrap_or_default()
-}
-
-struct ClockSetup {
-  directory: TempDir,
-  clock: Arc<TestTimeProvider>,
-  registry: Arc<RetentionRegistry>,
-  stats: bd_client_stats_store::Scope,
-}
-
-impl ClockSetup {
-  fn new() -> anyhow::Result<Self> {
-    Ok(Self {
-      directory: TempDir::new()?,
-      clock: Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC))),
-      registry: Arc::new(RetentionRegistry::new(IntWatch::new_for_testing(0))),
-      stats: bd_client_stats_store::Collector::default().scope("test"),
-    })
-  }
-
-  async fn open(&self) -> anyhow::Result<VersionedKVStore> {
-    let (store, loss) = VersionedKVStore::new(
-      self.directory.path(),
-      "state",
-      PersistentStoreConfig::default(),
-      self.clock.clone(),
-      self.registry.clone(),
-      &self.stats,
-    )
-    .await?;
-    assert_eq!(loss, DataLoss::None);
-    Ok(store)
-  }
-}
-
-/// A frozen clock would let the marker tie the previous process's last write. It moves one
-/// microsecond past it instead; later ordinary writes keep the frozen time and tie the marker.
-#[tokio::test]
-async fn marker_advances_past_a_frozen_clock_across_reopen() -> anyhow::Result<()> {
-  let setup = ClockSetup::new()?;
-  let frozen = micros(datetime!(2026-01-01 00:00:00 UTC));
-  let mut store = setup.open().await?;
-  let (old, _) = store
-    .insert(
-      Scope::FeatureFlagExposure,
-      "flag".to_string(),
-      make_string_value("old"),
-    )
-    .await?;
-  assert_eq!(old, frozen);
-  drop(store);
-
-  let mut store = setup.open().await?;
-  let marker = store.start_process(ProcessStart { id: 1 }).await?;
-  assert_eq!(marker, frozen + 1);
-  let (new, _) = store
-    .insert(
-      Scope::FeatureFlagExposure,
-      "flag".to_string(),
-      make_string_value("new"),
-    )
-    .await?;
-  assert_eq!(new, marker);
-  drop(store);
-
-  let store = setup.open().await?;
-  assert_eq!(
-    store
-      .get_with_timestamp(Scope::System, "ps")
-      .map(|entry| entry.timestamp),
-    Some(marker)
-  );
-  assert_eq!(
-    store.get(Scope::FeatureFlagExposure, "flag"),
-    Some(&make_string_value("new"))
-  );
-  Ok(())
-}
-
-/// A clock that went backwards across a restart still yields a marker after every earlier write,
-/// while a clock ahead of the floor is used as is.
+/// A clock at or behind the previous process's last write would let the marker tie or precede it.
+/// The marker moves one microsecond past it instead, and later ordinary writes, which keep the
+/// clamped time, tie the marker and survive reopen. A clock ahead of the floor is used as is.
 #[tokio::test]
 async fn marker_follows_the_clock_or_advances_past_a_regressed_one() -> anyhow::Result<()> {
   let setup = ClockSetup::new()?;
@@ -478,11 +435,30 @@ async fn marker_follows_the_clock_or_advances_past_a_regressed_one() -> anyhow::
 
   setup.clock.set_time(datetime!(2026-01-01 00:00:00 UTC));
   let mut store = setup.open().await?;
-  assert_eq!(store.start_process(ProcessStart { id: 1 }).await?, old + 1);
+  let marker = store.start_process(ProcessStart { id: 1 }).await?;
+  assert_eq!(marker, old + 1);
+  let (new, _) = store
+    .insert(
+      Scope::FeatureFlagExposure,
+      "flag".to_string(),
+      make_string_value("new"),
+    )
+    .await?;
+  assert_eq!(new, marker);
   drop(store);
 
   setup.clock.set_time(datetime!(2026-01-01 00:01:00 UTC));
   let mut store = setup.open().await?;
+  assert_eq!(
+    store
+      .get_with_timestamp(Scope::System, "ps")
+      .map(|entry| entry.timestamp),
+    Some(marker)
+  );
+  assert_eq!(
+    store.get(Scope::FeatureFlagExposure, "flag"),
+    Some(&make_string_value("new"))
+  );
   assert_eq!(
     store.start_process(ProcessStart { id: 2 }).await?,
     micros(datetime!(2026-01-01 00:01:00 UTC))
@@ -533,78 +509,6 @@ async fn marker_floor_survives_rotation() -> anyhow::Result<()> {
   Ok(())
 }
 
-/// The rotation that makes room for the marker drops the old flags. The marker still sorts after
-/// them.
-#[tokio::test]
-async fn marker_sorts_after_flags_dropped_to_make_room() -> anyhow::Result<()> {
-  let setup = ClockSetup::new()?;
-  let config = PersistentStoreConfig {
-    initial_buffer_size: 4096,
-    max_capacity_bytes: 4096,
-    ..Default::default()
-  };
-  let (mut store, _) = VersionedKVStore::new(
-    setup.directory.path(),
-    "state",
-    config,
-    setup.clock.clone(),
-    setup.registry.clone(),
-    &setup.stats,
-  )
-  .await?;
-  let value = make_string_value(&"x".repeat(100));
-  let mut newest = 0;
-  for flag in 0 .. {
-    setup.clock.advance(1.seconds());
-    match store
-      .insert(
-        Scope::FeatureFlagExposure,
-        format!("f{flag}"),
-        value.clone(),
-      )
-      .await
-    {
-      Ok((timestamp, _)) => newest = timestamp,
-      Err(UpdateError::CapacityExceeded) => break,
-      Err(error) => return Err(error.into()),
-    }
-  }
-
-  setup.clock.set_time(datetime!(2026-01-01 00:00:00 UTC));
-  // The rejected last insert already claimed its timestamp, so the marker may sit further ahead.
-  let marker = store.start_process(ProcessStart { id: 6 }).await?;
-  assert!(marker > newest);
-  // The marker only fit after a rotation dropped the flags: the active journal holds none.
-  let mut active = None;
-  for entry in std::fs::read_dir(setup.directory.path())? {
-    let path = entry?.path();
-    let generation = path.file_name().and_then(|name| {
-      name
-        .to_str()?
-        .strip_prefix("state.jrn.")?
-        .parse::<u64>()
-        .ok()
-    });
-    if let Some(generation) = generation
-      && active
-        .as_ref()
-        .is_none_or(|(current, _)| generation > *current)
-    {
-      active = Some((generation, path));
-    }
-  }
-  let (_, active) = active.ok_or_else(|| anyhow::anyhow!("missing active journal"))?;
-  let changes = decode_journal(&tokio::fs::read(active).await?)?;
-  assert!(
-    changes
-      .iter()
-      .all(|change| change.scope != Scope::FeatureFlagExposure)
-  );
-  assert!(changes.iter().any(|change| change.key == "ps"));
-  assert_eq!(store.persistence_mode(), crate::PersistenceMode::Persistent);
-  Ok(())
-}
-
 /// An older SDK may have compacted in arbitrary order, so the floor after reopen is the largest
 /// timestamp in the journal, not the last one.
 #[tokio::test]
@@ -650,9 +554,9 @@ async fn marker_floor_is_the_largest_timestamp_after_reopen() -> anyhow::Result<
   Ok(())
 }
 
-/// Replay resets once per launch. A later journal's copy of a marker must not clear flags written
-/// after that launch. This SDK's compaction follows the copy with those flags, which would hide a
-/// second reset, so the later journal here holds the copy without them.
+/// A later journal's compacted copy of a marker must not clear flags written after that launch,
+/// including ones that share the marker's timestamp. The later journal here holds the copy without
+/// the flag, as a journal compacted after the flag changed again would.
 #[test]
 fn copied_marker_does_not_reset_again() -> anyhow::Result<()> {
   let (scope, key, value) = ProcessStart { id: 10 }.journal_entry();

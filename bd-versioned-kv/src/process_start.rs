@@ -16,8 +16,8 @@ pub const PROCESS_START_KEY: &str = "ps";
 /// A process-start boundary in the existing `System/ps` journal entry. It clears feature flag
 /// exposures. Other system entries, including the session ID, survive the reset.
 ///
-/// The value identifies one launch so replay can recognize copies from overlapping journals.
-/// The journal supplies the timestamp and orders flag writes that share it with the marker.
+/// The value identifies one launch. The journal supplies the timestamp, which is later than every
+/// entry the previous process left live, so replay drops only flags older than the marker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessStart {
   /// A fresh ID for this launch, independent of the OS process ID and session ID.

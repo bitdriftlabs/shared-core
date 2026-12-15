@@ -451,18 +451,12 @@ impl VersionedRecovery {
     target_timestamp: u64,
   ) -> anyhow::Result<AHashMap<(Scope, String), TimestampedValue>> {
     let mut map = AHashMap::new();
-    let mut seen_processes = AHashSet::new();
 
     // Replay snapshots up to and including the snapshot that was created at or after
     // target_timestamp. A snapshot with snapshot_timestamp T contains all state up to time T.
     for snapshot in &self.snapshots {
       // Replay entries from this snapshot up to target_timestamp
-      replay_journal_to_timestamp(
-        &snapshot.data,
-        target_timestamp,
-        &mut map,
-        &mut seen_processes,
-      )?;
+      replay_journal_to_timestamp(&snapshot.data, target_timestamp, &mut map)?;
 
       // If this snapshot was created at or after our target timestamp, we're done.
       // This snapshot contains all state up to target_timestamp.
@@ -488,12 +482,7 @@ impl VersionedRecovery {
     // Optimization: Only read the last snapshot since rotation writes the complete
     // compacted state, so the last snapshot contains all current state.
     if let Some(last_snapshot) = self.snapshots.last() {
-      replay_journal_to_timestamp(
-        &last_snapshot.data,
-        u64::MAX,
-        &mut map,
-        &mut AHashSet::new(),
-      )?;
+      replay_journal_to_timestamp(&last_snapshot.data, u64::MAX, &mut map)?;
     }
 
     Ok(map)
@@ -514,7 +503,6 @@ fn replay_journal_to_timestamp(
   buffer: &[u8],
   target_timestamp: u64,
   map: &mut AHashMap<(Scope, String), TimestampedValue>,
-  seen_processes: &mut AHashSet<u128>,
 ) -> anyhow::Result<()> {
   if buffer.len() < HEADER_SIZE {
     anyhow::bail!("Buffer too small: {}", buffer.len());
@@ -551,17 +539,13 @@ fn replay_journal_to_timestamp(
         }
 
         offset += bytes_read;
-        // A launch is a reset only the first time it is seen: a later journal's compacted state
-        // copies the marker without the flags it cleared. Like store replay, treat a malformed
-        // marker as an ordinary entry.
+        // Like store replay, drop only flags older than the marker, and treat a malformed marker
+        // as an ordinary entry. A copy of the marker in a later journal's compacted state then
+        // keeps the flags written after the launch.
         match ProcessStart::from_journal_entry(frame.scope, frame.key, &frame.payload) {
-          Ok(Some(process)) => {
-            if !seen_processes.insert(process.id) {
-              continue;
-            }
-            // An older SDK may have compacted a later flag ahead of this marker; keep it.
+          Ok(Some(_)) => {
             map.retain(|(scope, _), value| {
-              *scope != Scope::FeatureFlagExposure || value.timestamp > frame.timestamp_micros
+              *scope != Scope::FeatureFlagExposure || value.timestamp >= frame.timestamp_micros
             });
           },
           Ok(None) => {},

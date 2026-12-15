@@ -396,24 +396,25 @@ lowercase hex digits: a launch ID that is fresh for each process and unrelated t
 or the session ID. Ordinary `insert`, `extend` and `remove` calls reject the key, and `clear` skips
 it.
 
-A reader that replays a journal applies the marker as a reset: when it reaches the marker of a
-launch it has not seen, it drops every `FeatureFlagExposure` entry replayed so far whose timestamp is
-at or before the marker's, then stores the marker like any other value. A later flag can precede the
-marker only when an older SDK, after a downgrade, compacted the journal in arbitrary order; it is
-kept. Other scopes, including the session ID, are untouched. Entries after the marker apply
-normally, including flags that share its timestamp, because replay follows journal order.
+A reader that replays a journal applies the marker as a reset: when it reaches a marker, it drops
+every `FeatureFlagExposure` entry replayed so far whose timestamp is earlier than the marker's, then
+stores the marker like any other value. Other scopes, including the session ID, are untouched.
+Flags at or after the marker's timestamp belong to the new launch and are kept, whether they follow
+the marker or precede it (as when an older SDK, after a downgrade, compacted the journal in
+arbitrary order).
 
 The marker's timestamp is `max(now, floor + 1)`, where the floor is the largest timestamp the
-journal held before the launch, including the flags the marker drops. Writes after the marker stay
-non-decreasing and may share its timestamp, so a reader can order a marker before every write that
-ties it. A clock ahead of the floor is used unchanged. If no larger timestamp exists, the marker is
-not written to the journal and the store continues in memory; only a corrupted entry stamped near
-`u64::MAX` can cause this.
+journal held before the launch, including the flags the marker drops. Every flag the reset should
+drop is therefore earlier than the marker. Writes after the marker stay non-decreasing and may share
+its timestamp. A clock ahead of the floor is used unchanged. If no larger timestamp exists, the
+marker is not written to the journal and the store continues in memory; only a corrupted entry
+stamped near `u64::MAX` can cause this.
 
 This guarantees only the order of state entries: a frozen or regressed clock cannot make the
-previous process's writes tie or follow the marker, except for the reopen case below. It does not make a regressed clock safe for
-readers that join state to logs by time. Until the clock passes the floor, every state write in the
-new process is clamped to the marker's timestamp, while logs keep their wall-clock timestamps. A
+previous process's writes tie or follow the marker, except for the reopen case below. It does not
+make a regressed clock safe for readers that join state to logs by time. Until the clock passes the
+floor, every state write in the new process is clamped to the marker's timestamp, while logs keep
+their wall-clock timestamps. A
 reader that looks up a log's state by the log's timestamp then places those logs before the marker
 and applies the previous process's flags to them.
 
@@ -423,12 +424,10 @@ later write, is compacted away and can be newer than that floor. If the clock ha
 backwards, the marker and writes after it can then sort before that deletion's timestamp in archived
 journals, and a reader that orders by timestamp across journals applies the old deletion after them.
 
-Rotation copies the marker into the compacted journal with its original timestamp and launch ID.
-When the live state holds a marker, compaction writes entries in timestamp order with the marker
-first among entries that share its timestamp, so the new journal replays the same way. A reader
-replaying several journals in order applies each launch ID once; the copy in a later journal carries none of
-the flags the first one cleared. Journals without a marker replay as before, and a malformed marker
-replays as an ordinary entry.
+Rotation copies the marker into the compacted journal with its original timestamp and launch ID, in
+no particular order. Replaying the copy again is harmless: every flag still live then was written
+after the launch, so none is earlier than the marker. Journals without a marker replay as before,
+and a malformed marker replays as an ordinary entry.
 
 Writing the marker is controlled by the `state.process_start_marker_enabled` runtime flag, on by
 default (see the `bd-state` README). With the flag off, a process start deletes each flag with its

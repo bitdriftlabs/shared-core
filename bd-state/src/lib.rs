@@ -413,35 +413,25 @@ impl Store {
     runtime_loader: &ConfigLoader,
     stats: &bd_client_stats_store::Scope,
   ) -> StoreInitWithFallbackResult {
-    Self::persistent_or_fallback_with_reset(
-      directory,
-      config,
-      time_provider,
-      runtime_loader,
-      stats,
-      None,
-    )
-    .await
-  }
-
-  async fn persistent_or_fallback_with_reset(
-    directory: &Path,
-    config: PersistentStoreConfig,
-    time_provider: Arc<dyn TimeProvider>,
-    runtime_loader: &ConfigLoader,
-    stats: &bd_client_stats_store::Scope,
-    process_start: Option<ProcessStart>,
-  ) -> StoreInitWithFallbackResult {
-    match Self::persistent_with_reset(
+    let result = Self::persistent(
       directory,
       config,
       time_provider.clone(),
       runtime_loader,
       stats,
-      process_start,
     )
-    .await
-    {
+    .await;
+    Self::or_in_memory(result, time_provider, runtime_loader, stats)
+  }
+
+  /// Falls back to an in-memory store when opening the persistent store failed.
+  fn or_in_memory(
+    result: anyhow::Result<StoreInitResult>,
+    time_provider: Arc<dyn TimeProvider>,
+    runtime_loader: &ConfigLoader,
+    stats: &bd_client_stats_store::Scope,
+  ) -> StoreInitWithFallbackResult {
+    match result {
       Ok(result) => StoreInitWithFallbackResult {
         store: result.store,
         data_loss: Some(result.data_loss),
@@ -554,15 +544,16 @@ impl Store {
           .into_inner()
           .borrow())
         .then_some(process_start);
-      Self::persistent_or_fallback_with_reset(
+      let result = Self::persistent_with_reset(
         directory,
         config,
-        time_provider,
+        time_provider.clone(),
         runtime_loader,
         stats,
         process_start,
       )
-      .await
+      .await;
+      Self::or_in_memory(result, time_provider, runtime_loader, stats)
     } else {
       // For in-memory, use max_capacity as the entry count limit
       StoreInitWithFallbackResult {

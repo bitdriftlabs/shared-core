@@ -402,14 +402,13 @@ impl PersistentStore {
         if matches!(
           ProcessStart::from_journal_entry(scope, key, value),
           Ok(Some(_))
-        ) && initial_state
-          .get(scope, key)
-          .is_none_or(|last| last.value != *value)
-        {
-          // An older SDK may have compacted a later flag ahead of this marker; keep it.
+        ) {
+          // The marker is stamped after everything the previous process left live, so only
+          // older flags belong to it. Flags at or after the marker's timestamp, including ones
+          // compaction placed ahead of a copied marker, belong to the current launch.
           initial_state
             .feature_flags
-            .retain(|_, flag| flag.timestamp > timestamp);
+            .retain(|_, flag| flag.timestamp >= timestamp);
         }
         if value.value_type.is_some() {
           log::trace!("Restoring key in scope {scope:?}: {key} (ts={timestamp})");
@@ -850,31 +849,14 @@ impl PersistentStore {
 
     MemMappedVersionedJournal::sync(&self.journal)?;
     let time_provider = self.journal.time_provider.clone();
-    let mut entries = self.cached_map.iter();
-    let mut ordered;
-    let entries: &mut dyn Iterator<Item = _> = if self
-      .cached_map
-      .contains_key(Scope::System, PROCESS_START_KEY)
-    {
-      // Reopen and historical replay must see the reset before flags written at the same time.
-      let mut live: Vec<_> = entries.by_ref().collect();
-      live.sort_unstable_by_key(|(scope, key, value)| {
-        (
-          value.timestamp,
-          *scope != Scope::System || key.as_str() != PROCESS_START_KEY,
-        )
-      });
-      ordered = live.into_iter();
-      &mut ordered
-    } else {
-      &mut entries
-    };
     let mut new_journal = MemMappedVersionedJournal::new(
       &new_journal_path,
       new_buffer_size,
       self.high_water_mark_ratio,
       time_provider,
-      entries
+      self
+        .cached_map
+        .iter()
         .map(|(frame_type, key, tv)| (frame_type, key.clone(), tv.value.clone(), tv.timestamp)),
     )?;
     // Compaction drops deleted and replaced entries, which may hold the newest timestamps. Keep
@@ -1220,6 +1202,15 @@ impl InMemoryStore {
     Ok(timestamp)
   }
 
+  fn clear_feature_flags(&mut self) -> u64 {
+    let freed: usize = std::mem::take(&mut self.cached_map.feature_flags)
+      .iter()
+      .map(|(key, entry)| Self::estimate_entry_size(key, &entry.value))
+      .sum();
+    self.current_size_bytes = self.current_size_bytes.saturating_sub(freed);
+    self.current_timestamp()
+  }
+
   fn remove(&mut self, scope: Scope, key: &str) -> Option<(u64, StateValue)> {
     if !self.cached_map.contains_key(scope, key) {
       return None;
@@ -1459,19 +1450,15 @@ impl VersionedKVStore {
     )))
   }
 
-  /// Record a launch in one journal append and clear the previous process's feature flags.
-  /// Retrying with the current launch ID keeps any flags written since that launch.
+  /// Record a launch in one journal append and clear the previous process's feature flags. In
+  /// memory, where nothing persists, only the flags are cleared.
   ///
   /// # Errors
-  /// Returns an error when the journal or the in-memory fallback cannot admit the marker.
+  /// Returns an error when the journal rejects the marker for capacity. Other journal failures
+  /// move the store to memory, where the flags are cleared without a marker.
   pub async fn start_process(&mut self, process: ProcessStart) -> Result<u64, UpdateError> {
-    let (scope, key, value) = process.journal_entry();
-    if let Some(last) = self.get_with_timestamp(scope, key)
-      && last.value == value
-    {
-      return Ok(last.timestamp);
-    }
     if let StoreBackend::Persistent(store) = &mut self.backend {
+      let (_, _, value) = process.journal_entry();
       match store.start_process(&value).await {
         Ok(PersistentOperation::Persisted(timestamp)) => return Ok(timestamp),
         Ok(PersistentOperation::CommittedWithRotationFailure { result, error }) => {
@@ -1487,21 +1474,7 @@ impl VersionedKVStore {
         "state store did not transition to in-memory mode after a journal failure"
       )));
     };
-    let old_flags = std::mem::take(&mut store.cached_map.feature_flags);
-    let old_size = store.current_size_bytes;
-    let freed: usize = old_flags
-      .iter()
-      .map(|(key, entry)| InMemoryStore::estimate_entry_size(key, &entry.value))
-      .sum();
-    store.current_size_bytes = old_size.saturating_sub(freed);
-    match store.insert(scope, key, &value) {
-      Ok((timestamp, _)) => Ok(timestamp),
-      Err(error) => {
-        store.cached_map.feature_flags = old_flags;
-        store.current_size_bytes = old_size;
-        Err(error)
-      },
-    }
+    Ok(store.clear_feature_flags())
   }
 
   /// Insert multiple key-value pairs with a shared timestamp.

@@ -34,10 +34,10 @@ caller's fresh launch ID, and replay drops earlier flags when it reaches that en
 "Process-Start Marker" in `bd-versioned-kv/VERSIONED_FORMAT.md`). With the flag off, startup
 appends one tombstone per flag instead. The old flags leave the compacted state before the marker is
 appended, so the marker is rejected for capacity only when system state alone (nearly) fills the
-journal; the flags then usually stay live, as they would if tombstones failed. A journal I/O failure moves the store
-to in-memory mode, where the marker is applied as usual. The flag is read
-from the runtime configuration cached by the previous run, so a change applies from the next launch
-after the SDK receives it. Readers of uploaded state snapshots must apply the marker as a reset, or
+journal; the flags then usually stay live, as they would if tombstones failed. A journal I/O
+failure moves the store to in-memory mode; if the marker could not be written, the flags are then
+cleared without one. The flag is read from the runtime configuration cached by the previous run, so
+a change applies from the next launch after the SDK receives it. Readers of uploaded state snapshots must apply the marker as a reset, or
 they keep the previous process's flags. `Store::persistent` and the other constructors always use
 tombstones.
 
