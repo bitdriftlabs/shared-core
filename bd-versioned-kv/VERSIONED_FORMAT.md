@@ -113,6 +113,12 @@ Fields:
 - Timestamps are monotonically non-decreasing, not strictly increasing
 - If the system clock doesn't advance between writes, multiple entries may share the same timestamp
 - This is expected behavior and ensures proper ordering without clock skew
+- The floor for the next write is the largest timestamp the journal has assigned (including one a
+  failed insert claimed) or loaded, or the clock reading when an empty journal was created. A
+  rotation carries it into the new journal, because compaction can drop the entries that hold it;
+  a reopen takes the largest timestamp in the file, which need not be the last
+- The process-start marker is the one exception: its timestamp is strictly greater than that floor
+  (see [Process-Start Marker](#process-start-marker))
 
 **Type Flexibility**: The `StateValue` message supports multiple value types:
 - Primitives: strings, integers, doubles, booleans
@@ -394,14 +400,33 @@ A reader that replays a journal applies the marker as a reset: when it reaches t
 launch it has not seen, it drops every `FeatureFlagExposure` entry replayed so far whose timestamp is
 at or before the marker's, then stores the marker like any other value. A later flag can precede the
 marker only when an older SDK, after a downgrade, compacted the journal in arbitrary order; it is
-kept. Other scopes, including the session ID, are untouched. Entries after
-the marker apply normally, including flags that share its timestamp, because replay follows journal
-order.
+kept. Other scopes, including the session ID, are untouched. Entries after the marker apply
+normally, including flags that share its timestamp, because replay follows journal order.
 
-Rotation copies the marker into the compacted journal with its original timestamp. When the live
-state holds a marker, compaction writes entries in timestamp order with the marker first among
-entries that share its timestamp, so the new journal replays the same way. A reader replaying
-several journals in order applies each launch ID once; the copy in a later journal carries none of
+The marker's timestamp is `max(now, floor + 1)`, where the floor is the largest timestamp the
+journal held before the launch, including the flags the marker drops. Writes after the marker stay
+non-decreasing and may share its timestamp, so a reader can order a marker before every write that
+ties it. A clock ahead of the floor is used unchanged. If no larger timestamp exists, the marker is
+not written to the journal and the store continues in memory; only a corrupted entry stamped near
+`u64::MAX` can cause this.
+
+This guarantees only the order of state entries: a frozen or regressed clock cannot make the
+previous process's writes tie or follow the marker, except for the reopen case below. It does not make a regressed clock safe for
+readers that join state to logs by time. Until the clock passes the floor, every state write in the
+new process is clamped to the marker's timestamp, while logs keep their wall-clock timestamps. A
+reader that looks up a log's state by the log's timestamp then places those logs before the marker
+and applies the previous process's flags to them.
+
+After a reopen, the floor is the largest timestamp in the active journal, because the file does not
+record the floor itself. A deletion the previous process made before its last rotation, with no
+later write, is compacted away and can be newer than that floor. If the clock has also gone
+backwards, the marker and writes after it can then sort before that deletion's timestamp in archived
+journals, and a reader that orders by timestamp across journals applies the old deletion after them.
+
+Rotation copies the marker into the compacted journal with its original timestamp and launch ID.
+When the live state holds a marker, compaction writes entries in timestamp order with the marker
+first among entries that share its timestamp, so the new journal replays the same way. A reader
+replaying several journals in order applies each launch ID once; the copy in a later journal carries none of
 the flags the first one cleared. Journals without a marker replay as before, and a malformed marker
 replays as an ordinary entry.
 

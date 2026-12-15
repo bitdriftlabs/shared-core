@@ -441,10 +441,13 @@ impl PersistentStore {
   ) -> Result<PersistentOperation<u64>, UpdateError> {
     // Drop the flags first so a rotation needed to admit the marker compacts without them. The
     // marker is then rejected for capacity only when system state alone fills the journal.
+    // The marker sorts strictly after everything the previous process wrote, including the flags
+    // dropped here, even if the clock is frozen or went backwards.
+    let floor = self.journal.last_timestamp();
     let old_flags = std::mem::take(&mut self.cached_map.feature_flags);
     let generation = self.current_generation;
     let timestamp = match self
-      .try_insert_with_rotation(Scope::System, PROCESS_START_KEY, value)
+      .try_insert_with_rotation_after(Scope::System, PROCESS_START_KEY, value, Some(floor))
       .await
     {
       Ok(timestamp) => timestamp,
@@ -726,7 +729,25 @@ impl PersistentStore {
     key: &str,
     value: &StateValue,
   ) -> Result<u64, UpdateError> {
-    match self.journal.insert_entry_ref(scope, key, value) {
+    self
+      .try_insert_with_rotation_after(scope, key, value, None)
+      .await
+  }
+
+  /// Like [`Self::try_insert_with_rotation`]. With `strictly_after`, the entry's timestamp exceeds
+  /// that floor and every timestamp the journal has assigned or loaded.
+  async fn try_insert_with_rotation_after(
+    &mut self,
+    scope: Scope,
+    key: &str,
+    value: &StateValue,
+    strictly_after: Option<u64>,
+  ) -> Result<u64, UpdateError> {
+    let insert = |journal: &mut MemMappedVersionedJournal<StateValue>| match strictly_after {
+      Some(floor) => journal.insert_entry_strictly_after(scope, key, value, floor),
+      None => journal.insert_entry_ref(scope, key, value),
+    };
+    match insert(&mut self.journal) {
       Ok(timestamp) => Ok(timestamp),
       Err(UpdateError::CapacityExceeded) => {
         // Calculate size needed for this entry
@@ -742,7 +763,7 @@ impl PersistentStore {
         self.rotate_journal_with_hint(entry_size).await?;
 
         // Retry insert after rotation
-        self.journal.insert_entry_ref(scope, key, value)
+        insert(&mut self.journal)
       },
       Err(e) => Err(e),
     }
@@ -848,7 +869,7 @@ impl PersistentStore {
     } else {
       &mut entries
     };
-    let new_journal = MemMappedVersionedJournal::new(
+    let mut new_journal = MemMappedVersionedJournal::new(
       &new_journal_path,
       new_buffer_size,
       self.high_water_mark_ratio,
@@ -856,6 +877,9 @@ impl PersistentStore {
       entries
         .map(|(frame_type, key, tv)| (frame_type, key.clone(), tv.value.clone(), tv.timestamp)),
     )?;
+    // Compaction drops deleted and replaced entries, which may hold the newest timestamps. Keep
+    // later writes, and the next process-start marker, from sorting before them.
+    new_journal.raise_timestamp_floor(self.journal.last_timestamp());
 
     // Update buffer_size to reflect the new journal's size
     self.buffer_size = new_buffer_size;

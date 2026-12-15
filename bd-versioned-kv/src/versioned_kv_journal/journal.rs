@@ -33,7 +33,9 @@ pub struct VersionedJournal<'a, M> {
   buffer: &'a mut [u8],
   high_water_mark: usize,
   high_water_mark_triggered: bool,
-  last_timestamp: u64, // Most recent timestamp written (for monotonic enforcement)
+  // Floor for the next write: the largest timestamp assigned, claimed by a failed insert, loaded
+  // or carried over by a rotation, or the clock reading when an empty journal was created.
+  last_timestamp: u64,
   pub(crate) time_provider: Arc<dyn TimeProvider>,
   _payload_marker: std::marker::PhantomData<M>,
 }
@@ -56,6 +58,8 @@ pub struct VersionedJournal<'a, M> {
 // - Each write gets a timestamp that is guaranteed to be >= previous writes (non-decreasing)
 // - If system clock goes backward, timestamps are clamped to last_timestamp (reuse same value)
 // - When timestamps collide, journal ordering determines precedence
+// - A process-start marker is written strictly after every earlier timestamp (see
+//   `insert_entry_strictly_after`)
 // - This ensures total ordering while allowing correlation with external timestamped systems
 //
 // # Scope / Frame Type
@@ -167,7 +171,9 @@ impl<'a, M: protobuf::Message> VersionedJournal<'a, M> {
 
     // Write all current state with their original timestamps
     for (scope, key, entry, timestamp) in entries {
-      max_state_timestamp = Some(timestamp);
+      // Compacted state need not be in timestamp order, so track the largest timestamp.
+      max_state_timestamp =
+        Some(max_state_timestamp.map_or(timestamp, |max: u64| max.max(timestamp)));
 
       let frame = Frame::new(scope, &key, timestamp, entry);
 
@@ -272,7 +278,8 @@ impl<'a, M: protobuf::Message> VersionedJournal<'a, M> {
           &frame.payload,
           frame.timestamp_micros,
         );
-        state.highest_timestamp = frame.timestamp_micros;
+        // A journal compacted by an older SDK need not be in timestamp order.
+        state.highest_timestamp = state.highest_timestamp.max(frame.timestamp_micros);
         cursor += consumed;
       } else {
         // Stop on first decode error (partial frame or corruption)
@@ -301,6 +308,48 @@ impl<'a, M: protobuf::Message> VersionedJournal<'a, M> {
     let monotonic = std::cmp::max(current, self.last_timestamp);
     self.last_timestamp = monotonic;
     Ok(monotonic)
+  }
+
+  /// The largest timestamp the journal has assigned or loaded: the floor for the next write.
+  #[must_use]
+  pub fn last_timestamp(&self) -> u64 {
+    self.last_timestamp
+  }
+
+  /// Raises the floor for later writes, for example to carry it from the journal this one
+  /// replaced in a rotation. Never lowers it.
+  pub fn raise_timestamp_floor(&mut self, floor: u64) {
+    self.last_timestamp = self.last_timestamp.max(floor);
+  }
+
+  /// Inserts an entry whose timestamp is strictly greater than both `floor` and every timestamp
+  /// this journal has assigned or loaded: `max(now, max(floor, last) + 1)`. Ordinary writes after
+  /// it remain non-decreasing and may share its timestamp.
+  ///
+  /// # Errors
+  /// Returns an error when the entry does not fit, or when no larger timestamp exists.
+  pub fn insert_entry_strictly_after(
+    &mut self,
+    scope: Scope,
+    key: &str,
+    message: &M,
+    floor: u64,
+  ) -> Result<u64, UpdateError> {
+    let after = floor
+      .max(self.last_timestamp)
+      .checked_add(1)
+      .ok_or_else(|| anyhow::anyhow!("no journal timestamp is greater than {floor}"))?;
+    let timestamp = self
+      .current_timestamp()
+      .map_err(anyhow::Error::from)?
+      .max(after);
+
+    let available_space = &mut self.buffer[self.position ..];
+    let encoded_len = Frame::encode_entry(scope, key, timestamp, message, available_space)?;
+
+    self.last_timestamp = timestamp;
+    self.set_position(self.position + encoded_len);
+    Ok(timestamp)
   }
 
   fn set_position(&mut self, position: usize) {
