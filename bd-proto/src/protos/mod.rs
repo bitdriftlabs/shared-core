@@ -14,6 +14,7 @@ pub mod insight;
 pub mod log_matcher;
 pub mod logging;
 pub mod memory;
+pub mod platform;
 pub mod profiling;
 pub mod prometheus;
 pub mod state;

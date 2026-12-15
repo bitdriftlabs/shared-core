@@ -116,6 +116,13 @@ pub fn get_proto_configs() -> Vec<ProtoConfig> {
       file_header: true,
     },
     ProtoConfig {
+      output_dir: "src/protos/platform",
+      inputs: &["../api/src/bitdrift_public/protobuf/platform/v1/platform.proto"],
+      includes: PROTO_INCLUDES,
+      use_tokio_bytes: false,
+      file_header: true,
+    },
+    ProtoConfig {
       output_dir: "src/protos/filter",
       inputs: &[
         "../api/src/bitdrift_public/protobuf/filter/v1/filter.proto",

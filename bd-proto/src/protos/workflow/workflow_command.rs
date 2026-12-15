@@ -161,7 +161,7 @@ pub mod device_command_availability {
     pub struct PlatformSupport {
         // message fields
         // @@protoc_insertion_point(field:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.PlatformSupport.platform)
-        pub platform: ::protobuf::EnumOrUnknown<Platform>,
+        pub platform: ::protobuf::EnumOrUnknown<super::super::platform::Platform>,
         // @@protoc_insertion_point(field:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.PlatformSupport.min_os_version)
         pub min_os_version: ::std::option::Option<::std::string::String>,
         // @@protoc_insertion_point(field:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.PlatformSupport.min_config_version)
@@ -239,7 +239,7 @@ pub mod device_command_availability {
         #[allow(unused_variables)]
         fn compute_size(&self) -> u64 {
             let mut my_size = 0;
-            if self.platform != ::protobuf::EnumOrUnknown::new(Platform::PLATFORM_UNSPECIFIED) {
+            if self.platform != ::protobuf::EnumOrUnknown::new(super::super::platform::Platform::PLATFORM_UNSPECIFIED) {
                 my_size += ::protobuf::rt::int32_size(1, self.platform.value());
             }
             if let Some(v) = self.min_os_version.as_ref() {
@@ -254,7 +254,7 @@ pub mod device_command_availability {
         }
 
         fn write_to_with_cached_sizes(&self, os: &mut ::protobuf::CodedOutputStream<'_>) -> ::protobuf::Result<()> {
-            if self.platform != ::protobuf::EnumOrUnknown::new(Platform::PLATFORM_UNSPECIFIED) {
+            if self.platform != ::protobuf::EnumOrUnknown::new(super::super::platform::Platform::PLATFORM_UNSPECIFIED) {
                 os.write_enum(1, ::protobuf::EnumOrUnknown::value(&self.platform))?;
             }
             if let Some(v) = self.min_os_version.as_ref() {
@@ -280,7 +280,7 @@ pub mod device_command_availability {
         }
 
         fn clear(&mut self) {
-            self.platform = ::protobuf::EnumOrUnknown::new(Platform::PLATFORM_UNSPECIFIED);
+            self.platform = ::protobuf::EnumOrUnknown::new(super::super::platform::Platform::PLATFORM_UNSPECIFIED);
             self.min_os_version = ::std::option::Option::None;
             self.min_config_version = 0;
             self.special_fields.clear();
@@ -312,73 +312,6 @@ pub mod device_command_availability {
 
     impl ::protobuf::reflect::ProtobufValue for PlatformSupport {
         type RuntimeType = ::protobuf::reflect::rt::RuntimeTypeMessage<Self>;
-    }
-
-    #[derive(Clone,Copy,PartialEq,Eq,Debug,Hash)]
-    // @@protoc_insertion_point(enum:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.Platform)
-    pub enum Platform {
-        // @@protoc_insertion_point(enum_value:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.Platform.PLATFORM_UNSPECIFIED)
-        PLATFORM_UNSPECIFIED = 0,
-        // @@protoc_insertion_point(enum_value:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.Platform.ANDROID)
-        ANDROID = 1,
-        // @@protoc_insertion_point(enum_value:bitdrift_public.protobuf.workflow.v1.DeviceCommandAvailability.Platform.APPLE)
-        APPLE = 2,
-    }
-
-    impl ::protobuf::Enum for Platform {
-        const NAME: &'static str = "Platform";
-
-        fn value(&self) -> i32 {
-            *self as i32
-        }
-
-        fn from_i32(value: i32) -> ::std::option::Option<Platform> {
-            match value {
-                0 => ::std::option::Option::Some(Platform::PLATFORM_UNSPECIFIED),
-                1 => ::std::option::Option::Some(Platform::ANDROID),
-                2 => ::std::option::Option::Some(Platform::APPLE),
-                _ => ::std::option::Option::None
-            }
-        }
-
-        fn from_str(str: &str) -> ::std::option::Option<Platform> {
-            match str {
-                "PLATFORM_UNSPECIFIED" => ::std::option::Option::Some(Platform::PLATFORM_UNSPECIFIED),
-                "ANDROID" => ::std::option::Option::Some(Platform::ANDROID),
-                "APPLE" => ::std::option::Option::Some(Platform::APPLE),
-                _ => ::std::option::Option::None
-            }
-        }
-
-        const VALUES: &'static [Platform] = &[
-            Platform::PLATFORM_UNSPECIFIED,
-            Platform::ANDROID,
-            Platform::APPLE,
-        ];
-    }
-
-    impl ::protobuf::EnumFull for Platform {
-        fn enum_descriptor() -> ::protobuf::reflect::EnumDescriptor {
-            static descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::EnumDescriptor> = ::protobuf::rt::Lazy::new();
-            descriptor.get(|| super::file_descriptor().enum_by_package_relative_name("DeviceCommandAvailability.Platform").unwrap()).clone()
-        }
-
-        fn descriptor(&self) -> ::protobuf::reflect::EnumValueDescriptor {
-            let index = *self as usize;
-            Self::enum_descriptor().value_by_index(index)
-        }
-    }
-
-    impl ::std::default::Default for Platform {
-        fn default() -> Self {
-            Platform::PLATFORM_UNSPECIFIED
-        }
-    }
-
-    impl Platform {
-        pub(in super) fn generated_enum_descriptor_data() -> ::protobuf::reflect::GeneratedEnumDescriptorData {
-            ::protobuf::reflect::GeneratedEnumDescriptorData::new::<Platform>("DeviceCommandAvailability.Platform")
-        }
     }
 }
 
@@ -1591,18 +1524,17 @@ pub mod exts {
 static file_descriptor_proto_data: &'static [u8] = b"\
     \n;bitdrift_public/protobuf/workflow/v1/workflow_command.proto\x12$bitdr\
     ift_public.protobuf.workflow.v1\x1a1bitdrift_public/protobuf/logging/v1/\
-    payload.proto\x1a\x20google/protobuf/descriptor.proto\x1a\x17validate/va\
-    lidate.proto\"\xea\x03\n\x19DeviceCommandAvailability\x12\x8a\x01\n\x13s\
-    upported_platforms\x18\x01\x20\x03(\x0b2O.bitdrift_public.protobuf.workf\
-    low.v1.DeviceCommandAvailability.PlatformSupportR\x12supportedPlatformsB\
-    \x08\xfaB\x05\x92\x01\x02\x10\x02\x1a\x81\x02\n\x0fPlatformSupport\x12n\
-    \n\x08platform\x18\x01\x20\x01(\x0e2H.bitdrift_public.protobuf.workflow.\
-    v1.DeviceCommandAvailability.PlatformR\x08platformB\x08\xfaB\x05\x82\x01\
-    \x02\x10\x01\x124\n\x0emin_os_version\x18\x02\x20\x01(\tH\0R\x0cminOsVer\
-    sionB\t\xfaB\x06r\x04\x10\x01\x18@\x88\x01\x01\x125\n\x12min_config_vers\
-    ion\x18\x03\x20\x01(\x03R\x10minConfigVersionB\x07\xfaB\x04\"\x02\x20\0B\
-    \x11\n\x0f_min_os_version\"<\n\x08Platform\x12\x18\n\x14PLATFORM_UNSPECI\
-    FIED\x10\0\x12\x0b\n\x07ANDROID\x10\x01\x12\t\n\x05APPLE\x10\x02\"\x96\
+    payload.proto\x1a3bitdrift_public/protobuf/platform/v1/platform.proto\
+    \x1a\x20google/protobuf/descriptor.proto\x1a\x17validate/validate.proto\
+    \"\x92\x03\n\x19DeviceCommandAvailability\x12\x8a\x01\n\x13supported_pla\
+    tforms\x18\x01\x20\x03(\x0b2O.bitdrift_public.protobuf.workflow.v1.Devic\
+    eCommandAvailability.PlatformSupportR\x12supportedPlatformsB\x08\xfaB\
+    \x05\x92\x01\x02\x10\x02\x1a\xe7\x01\n\x0fPlatformSupport\x12T\n\x08plat\
+    form\x18\x01\x20\x01(\x0e2..bitdrift_public.protobuf.platform.v1.Platfor\
+    mR\x08platformB\x08\xfaB\x05\x82\x01\x02\x10\x01\x124\n\x0emin_os_versio\
+    n\x18\x02\x20\x01(\tH\0R\x0cminOsVersionB\t\xfaB\x06r\x04\x10\x01\x18@\
+    \x88\x01\x01\x125\n\x12min_config_version\x18\x03\x20\x01(\x03R\x10minCo\
+    nfigVersionB\x07\xfaB\x04\"\x02\x20\0B\x11\n\x0f_min_os_version\"\x96\
     \x04\n\x1fDeviceCommandArgumentDefinition\x12\x1e\n\x04name\x18\x01\x20\
     \x01(\tR\x04nameB\n\xfaB\x07r\x05\x10\x01\x18\x80\x01\x12h\n\x04type\x18\
     \x02\x20\x01(\x0e2J.bitdrift_public.protobuf.workflow.v1.DeviceCommandAr\
@@ -1753,8 +1685,9 @@ pub fn file_descriptor() -> &'static ::protobuf::reflect::FileDescriptor {
     static file_descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::FileDescriptor> = ::protobuf::rt::Lazy::new();
     file_descriptor.get(|| {
         let generated_file_descriptor = generated_file_descriptor_lazy.get(|| {
-            let mut deps = ::std::vec::Vec::with_capacity(3);
+            let mut deps = ::std::vec::Vec::with_capacity(4);
             deps.push(super::payload::file_descriptor().clone());
+            deps.push(super::platform::file_descriptor().clone());
             deps.push(::protobuf::descriptor::file_descriptor().clone());
             deps.push(super::validate::file_descriptor().clone());
             let mut messages = ::std::vec::Vec::with_capacity(7);
@@ -1765,9 +1698,8 @@ pub fn file_descriptor() -> &'static ::protobuf::reflect::FileDescriptor {
             messages.push(device_command_availability::PlatformSupport::generated_message_descriptor_data());
             messages.push(workflow_command_selector::RegisteredCommand::generated_message_descriptor_data());
             messages.push(workflow_command_selector::BuiltinCommand::generated_message_descriptor_data());
-            let mut enums = ::std::vec::Vec::with_capacity(3);
+            let mut enums = ::std::vec::Vec::with_capacity(2);
             enums.push(WellKnownCommandType::generated_enum_descriptor_data());
-            enums.push(device_command_availability::Platform::generated_enum_descriptor_data());
             enums.push(device_command_argument_definition::Type::generated_enum_descriptor_data());
             ::protobuf::reflect::GeneratedFileDescriptor::new_generated(
                 file_descriptor_proto(),
