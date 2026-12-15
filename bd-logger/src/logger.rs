@@ -752,6 +752,11 @@ pub trait TestHooks: Send + Sync {
     None
   }
 
+  /// A checkpoint request was sampled or skipped. `written` means the atomic write succeeded.
+  fn buffer_checkpoint_finished(&self, _written: bool) {}
+
+  fn buffer_routing_reply_sent(&self) {}
+
   fn workflow_attachment_upload_completed(&self, _artifact_id: uuid::Uuid) {}
 
   fn workflow_event_processed(&self) {}

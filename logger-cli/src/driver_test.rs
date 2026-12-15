@@ -11,7 +11,7 @@ use crate::logger::{InitialLabels, LoggerArgs, MuxTransport, SessionStrategyConf
 use crate::types::Platform;
 use bd_client_common::artifact::CLIENT_REPORT_ARTIFACT_TYPE_ID;
 use bd_client_common::file::read_compressed;
-use bd_logger::{AdmissionError, Block, FlushError, SdkStatusTracker};
+use bd_logger::{AdmissionError, Block, FlushError, SdkStatusTracker, TestHooks};
 use bd_proto::protos::bdtail::bdtail_config::{
   BdTailConfigurations,
   BdTailStream,
@@ -47,11 +47,14 @@ use bd_test_helpers::config_helper::{
 use bd_test_helpers::runtime::{ValueKind, make_update};
 use bd_test_helpers::test_api_server::log_upload::hydrate_logs;
 use bd_test_helpers::test_api_server::{ServerHandle, StreamAction, StreamHandle, start_server};
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
 use tempfile::TempDir;
 use time::OffsetDateTime;
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 #[tokio::test(start_paused = true)]
@@ -575,12 +578,34 @@ async fn stop_dump_driver(driver: Driver) {
     .unwrap();
 }
 
+struct CheckpointHook(mpsc::UnboundedSender<bool>);
+
+impl TestHooks for CheckpointHook {
+  fn buffer_checkpoint_finished(&self, written: bool) {
+    self.0.send(written).unwrap();
+  }
+}
+
+async fn next_checkpoint(checkpoints: &mut mpsc::UnboundedReceiver<bool>) -> bool {
+  tokio::time::timeout(Duration::from_secs(5), checkpoints.recv())
+    .await
+    .expect("checkpoint worker did not process the flush request")
+    .expect("checkpoint worker stopped")
+}
+
 async fn checkpoint_overwrites(
   server: &mut ServerHandle,
   directory: &Path,
   buffers: &[BufferConfig],
 ) {
-  let driver = Driver::start(directory, &args(server.port)).await.unwrap();
+  let (checkpoint_tx, mut checkpoints) = mpsc::unbounded_channel();
+  let driver = Driver::start_with_test_hooks(
+    directory,
+    &args(server.port),
+    Some(Arc::new(CheckpointHook(checkpoint_tx))),
+  )
+  .await
+  .unwrap();
   let stream = server.next_initialized_stream(false).await.unwrap();
   configure_dump_driver(server, &stream, buffers, None).await;
   driver.ready(Duration::from_secs(5)).await.unwrap();
@@ -591,6 +616,7 @@ async fn checkpoint_overwrites(
     HashMap::new(),
   );
   driver.flush().await.unwrap();
+  assert!(!next_checkpoint(&mut checkpoints).await);
   let (bytes, summary) = manual_dump(server, &stream, buffers).await;
   assert!(bytes > 0);
   assert!(summary.last_drained_at.is_none());
@@ -600,24 +626,20 @@ async fn checkpoint_overwrites(
     .unwrap();
 
   let logger = driver.holder.logger.lock().new_logger_handle();
-  let checkpoint = directory.join("state/logger/buffer_accounting.1.pb");
-  assert!(!tokio::fs::try_exists(&checkpoint).await.unwrap());
   // Partially fill the 12 KB disk ring: it has records to evict but hasn't
   // overwritten any yet. The 8 KB volatile ring can stage each burst without dropping it.
-  for burst in 0 .. 2 {
-    let count = if burst == 0 { 4 } else { 2 };
-    for i in 0 .. count {
-      driver.log_at(
-        OffsetDateTime::now_utc(),
-        &format!("record {burst}/{i}: {}", "x".repeat(1000)),
-        HashMap::new(),
-      );
-    }
-    driver.flush().await.unwrap();
+  for i in 0 .. 6 {
+    driver.log_at(
+      OffsetDateTime::now_utc(),
+      &format!("record warmup/{i}: {}", "x".repeat(1000)),
+      HashMap::new(),
+    );
   }
-  assert!(!tokio::fs::try_exists(&checkpoint).await.unwrap());
-  // One flush must capture the evictions caused by this burst. Wait for the checkpoint
-  // without requesting another flush, which could hide a missed notification.
+  driver.flush().await.unwrap();
+  // A pending warm-up request could otherwise sample the final burst during its cooldown
+  // and mask a missing notification from the non-blocking flush.
+  assert!(!next_checkpoint(&mut checkpoints).await);
+
   for i in 0 .. 6 {
     driver.log_at(
       OffsetDateTime::now_utc(),
@@ -626,13 +648,10 @@ async fn checkpoint_overwrites(
     );
   }
   logger.flush_state_with_result(Block::No).unwrap();
-  tokio::time::timeout(Duration::from_secs(12), async {
-    while !tokio::fs::try_exists(&checkpoint).await.unwrap() {
-      tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-  })
-  .await
-  .expect("non-blocking flush did not checkpoint disk overwrites");
+  assert!(
+    next_checkpoint(&mut checkpoints).await,
+    "non-blocking flush did not checkpoint disk overwrites"
+  );
   drop(logger);
   stop_dump_driver(driver).await;
 }
@@ -687,6 +706,46 @@ async fn recreated_buffer_does_not_restore_overwrites_even_after_another_restart
   stop_dump_driver(driver).await;
 }
 
+#[derive(Default)]
+struct StreamingDumpHooks {
+  streaming_processed: Notify,
+  routing_reply: Mutex<Option<std_mpsc::Sender<()>>>,
+}
+
+impl TestHooks for StreamingDumpHooks {
+  fn remote_streaming_action_processed(&self) {
+    self.streaming_processed.notify_one();
+  }
+
+  fn buffer_routing_reply_sent(&self) {
+    if let Some(reply) = self.routing_reply.lock().take() {
+      let _ignored = reply.send(());
+    }
+  }
+}
+
+async fn manual_dump_while_streaming(
+  server: &mut ServerHandle,
+  stream: &StreamHandle,
+  buffers: &[BufferConfig],
+  hooks: &StreamingDumpHooks,
+) -> (u64, BufferDumpSummary) {
+  let (reply_tx, reply_rx) = std_mpsc::channel();
+  assert!(hooks.routing_reply.lock().replace(reply_tx).is_none());
+  // Freeze the real routing deadline until the SDK replies. The blocking wait prevents
+  // Tokio from auto-advancing the paused clock while the Mux exchanges network messages.
+  tokio::time::pause();
+  let reply = tokio::task::spawn_blocking(move || reply_rx.recv_timeout(Duration::from_secs(5)));
+  let (dump, ()) = tokio::join!(manual_dump(server, stream, buffers), async {
+    let result = reply.await;
+    tokio::time::resume();
+    result
+      .unwrap()
+      .expect("SDK did not reply to the routing inspection");
+  });
+  dump
+}
+
 #[tokio::test]
 async fn logger_cli_dump_reports_continuous_routing_without_taking_streamed_records() {
   let directory = TempDir::new().unwrap();
@@ -699,9 +758,11 @@ async fn logger_cli_dump_reports_continuous_routing_without_taking_streamed_reco
     dump_buffer_fixture("trigger", buffer_config::Type::TRIGGER),
     continuous,
   ];
-  let driver = Driver::start(directory.path(), &args(server.port))
-    .await
-    .unwrap();
+  let hooks = Arc::new(StreamingDumpHooks::default());
+  let driver =
+    Driver::start_with_test_hooks(directory.path(), &args(server.port), Some(hooks.clone()))
+      .await
+      .unwrap();
   let stream = server.next_initialized_stream(false).await.unwrap();
   configure_dump_driver(&mut server, &stream, &buffers, None).await;
   driver.ready(Duration::from_secs(5)).await.unwrap();
@@ -735,25 +796,23 @@ async fn logger_cli_dump_reports_continuous_routing_without_taking_streamed_reco
     "trigger"
   );
 
-  // Wait for a real continuous upload rather than assuming the flush ACK activated streaming
-  // by the time the next control request reaches the SDK.
-  tokio::time::timeout(Duration::from_secs(8), async {
-    loop {
-      driver.log_at(OffsetDateTime::now_utc(), "streamed", HashMap::new());
-      driver.flush().await.unwrap();
-      if let Ok(Some(upload)) =
-        tokio::time::timeout(Duration::from_millis(200), server.next_log_upload()).await
-        && upload.buffer_uuid == "default"
-      {
-        break;
-      }
-    }
-  })
-  .await
-  .unwrap();
-  let (_, first) = manual_dump(&mut server, &stream, &buffers).await;
+  tokio::time::timeout(Duration::from_secs(5), hooks.streaming_processed.notified())
+    .await
+    .expect("remote streaming action was not processed");
+  driver.log_at(OffsetDateTime::now_utc(), "streamed", HashMap::new());
+  driver.flush().await.unwrap();
+  let upload = tokio::time::timeout(Duration::from_secs(5), server.next_log_upload())
+    .await
+    .expect("no continuous upload after activating streaming")
+    .unwrap();
+  assert_eq!(upload.buffer_uuid, "default");
+  let logs = hydrate_logs(&upload);
+  assert_eq!(logs.len(), 1);
+  assert_eq!(logs[0].message.string_data(), "streamed");
+
+  let (_, first) = manual_dump_while_streaming(&mut server, &stream, &buffers, &hooks).await;
   assert_eq!(first.redirected_to_continuous_upload, Some(true));
-  let (bytes, second) = manual_dump(&mut server, &stream, &buffers).await;
+  let (bytes, second) = manual_dump_while_streaming(&mut server, &stream, &buffers, &hooks).await;
   assert_eq!(bytes, 0);
   assert_eq!(second.redirected_to_continuous_upload, Some(true));
   assert!(second.last_drained_at.is_some());

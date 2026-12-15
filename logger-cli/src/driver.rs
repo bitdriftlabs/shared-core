@@ -12,7 +12,7 @@
 mod tests;
 
 use crate::issue_report::IssueReport;
-use crate::logger::{LoggerArgs, LoggerHolder, make_logger};
+use crate::logger::{LoggerArgs, LoggerHolder, make_logger_with_test_hooks};
 use bd_artifact_upload::Uploader;
 use bd_logger::{
   AnnotatedLogField,
@@ -22,12 +22,14 @@ use bd_logger::{
   LogAttributesOverrides,
   LogFieldKind,
   SdkStatus,
+  TestHooks,
   log_level,
 };
 use bd_proto::protos::logging::payload::LogType;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
@@ -70,8 +72,16 @@ pub struct Driver {
 
 impl Driver {
   pub async fn start(directory: &Path, args: &LoggerArgs) -> anyhow::Result<Self> {
+    Self::start_with_test_hooks(directory, args, None).await
+  }
+
+  async fn start_with_test_hooks(
+    directory: &Path,
+    args: &LoggerArgs,
+    test_hooks: Option<Arc<dyn TestHooks>>,
+  ) -> anyhow::Result<Self> {
     std::fs::create_dir_all(directory.join(CURRENT_SESSION_REPORTS_DIRECTORY))?;
-    let holder = make_logger(directory, args).await?;
+    let holder = make_logger_with_test_hooks(directory, args, test_hooks).await?;
     let future = holder
       .take_future()
       .ok_or_else(|| anyhow::anyhow!("logger already started"))?;

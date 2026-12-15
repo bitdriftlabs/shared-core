@@ -346,54 +346,66 @@ impl BufferAccounting {
           })
           .collect()
       };
-      if targets.is_empty() {
-        continue;
-      }
-      next_sample = Instant::now() + Duration::from_secs(2);
-      if let Some(pause) = test_hooks
-        .as_ref()
-        .and_then(|hooks| hooks.pause_buffer_checkpoint())
-      {
-        tokio::select! {
-          () = shutdown.cancelled() => return,
-          _ = pause => {},
+      let written = if targets.is_empty() {
+        false
+      } else {
+        next_sample = Instant::now() + Duration::from_secs(2);
+        if let Some(pause) = test_hooks
+          .as_ref()
+          .and_then(|hooks| hooks.pause_buffer_checkpoint())
+        {
+          tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = pause => {},
+          }
         }
-      }
-      // Competing for a disk-ring lock and compressing a snapshot must not stall the logger's
-      // single-threaded executor. Keep at most one sample/write in flight.
-      let accounting = self.clone();
-      let previous = last_written.clone();
-      let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let snapshot = accounting.checkpoint(targets);
-        if snapshot.buffers.is_empty() || previous.as_deref() == Some(&snapshot) {
-          return Ok(None);
-        }
-        let bytes = write_compressed(&snapshot.serialize_message_to_bytes()?)?;
-        Ok(Some((snapshot, bytes)))
-      })
-      .await;
-      let (snapshot, bytes) = match result {
-        Ok(Ok(Some(sample))) => sample,
-        Ok(Ok(None)) => continue,
-        Ok(Err(error)) => {
-          log::debug!("failed to encode buffer accounting checkpoint: {error}");
-          continue;
-        },
-        Err(error) => {
-          log::debug!("failed to sample buffer accounting checkpoint: {error}");
-          continue;
-        },
+        self.write_checkpoint(targets, &mut last_written).await
       };
-      match write_file_atomic(&self.checkpoint_path, &bytes).await {
-        Ok(()) => {
-          log::debug!(
-            "checkpointed overwrite accounting for {} trigger buffers",
-            snapshot.buffers.len()
-          );
-          last_written = Some(Arc::new(snapshot));
-        },
-        Err(error) => log::debug!("failed to checkpoint buffer accounting: {error}"),
+      if let Some(hooks) = &test_hooks {
+        hooks.buffer_checkpoint_finished(written);
       }
     }
+  }
+
+  async fn write_checkpoint(
+    self: &Arc<Self>,
+    targets: Vec<(String, String, Weak<RingBuffer>)>,
+    last_written: &mut Option<Arc<Checkpoint>>,
+  ) -> bool {
+    // Competing for a disk-ring lock and compressing a snapshot must not stall the logger's
+    // single-threaded executor. Keep at most one sample/write in flight.
+    let accounting = self.clone();
+    let previous = last_written.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+      let snapshot = accounting.checkpoint(targets);
+      if snapshot.buffers.is_empty() || previous.as_deref() == Some(&snapshot) {
+        return Ok(None);
+      }
+      let bytes = write_compressed(&snapshot.serialize_message_to_bytes()?)?;
+      Ok(Some((snapshot, bytes)))
+    })
+    .await;
+    let (snapshot, bytes) = match result {
+      Ok(Ok(Some(sample))) => sample,
+      Ok(Ok(None)) => return false,
+      Ok(Err(error)) => {
+        log::debug!("failed to encode buffer accounting checkpoint: {error}");
+        return false;
+      },
+      Err(error) => {
+        log::debug!("failed to sample buffer accounting checkpoint: {error}");
+        return false;
+      },
+    };
+    if let Err(error) = write_file_atomic(&self.checkpoint_path, &bytes).await {
+      log::debug!("failed to checkpoint buffer accounting: {error}");
+      return false;
+    }
+    log::debug!(
+      "checkpointed overwrite accounting for {} trigger buffers",
+      snapshot.buffers.len()
+    );
+    *last_written = Some(Arc::new(snapshot));
+    true
   }
 }

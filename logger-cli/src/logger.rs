@@ -22,7 +22,15 @@ use crate::synthetic_artifact::{
 use crate::types::{Platform, RuntimeValueType};
 use bd_log_primitives::LogFields;
 pub use bd_logger::InitialLabels;
-use bd_logger::{Block, CaptureSession, CommandRegistration, InitParams, Logger, MetadataProvider};
+use bd_logger::{
+  Block,
+  CaptureSession,
+  CommandRegistration,
+  InitParams,
+  Logger,
+  MetadataProvider,
+  TestHooks,
+};
 use bd_proto::protos::logging::payload::LogType as ProtoLogType;
 use bd_proto::protos::workflow::workflow_command::WellKnownCommandType;
 use bd_session::{Strategy, StrategyWithWorker, configuration};
@@ -374,6 +382,14 @@ pub enum MuxTransport {
 }
 
 pub async fn make_logger(sdk_directory: &Path, args: &LoggerArgs) -> anyhow::Result<LoggerHolder> {
+  make_logger_with_test_hooks(sdk_directory, args, None).await
+}
+
+pub(crate) async fn make_logger_with_test_hooks(
+  sdk_directory: &Path,
+  args: &LoggerArgs,
+  test_hooks: Option<Arc<dyn TestHooks>>,
+) -> anyhow::Result<LoggerHolder> {
   let session = make_session_strategy(sdk_directory, &args.session_strategy);
   let session_strategy = session.strategy();
   let storage_db = sdk_directory.join("defaults.db");
@@ -451,6 +467,7 @@ pub async fn make_logger(sdk_directory: &Path, args: &LoggerArgs) -> anyhow::Res
     start_in_sleep_mode: false,
   })
   .with_initial_labels(args.initial_labels.clone())
+  .with_test_hooks(test_hooks)
   .with_command(CommandRegistration::Registered(
     COMMAND_NAME.to_string(),
     Arc::new(FakePerfettoCommand),

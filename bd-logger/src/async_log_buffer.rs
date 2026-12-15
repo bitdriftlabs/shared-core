@@ -1917,11 +1917,15 @@ impl<R: LogReplay + Send + 'static> AsyncLogBuffer<R> {
         if let LoggingState::Initialized(context) = &self.logging_state
           && let Ok(session_id) = self.session_strategy.try_current_session_id()
         {
-          let _ignored = reply.send(
-            context
-              .processing_pipeline
-              .buffer_routing_snapshot(&session_id),
-          );
+          let snapshot = context
+            .processing_pipeline
+            .buffer_routing_snapshot(&session_id);
+          if reply.send(snapshot).is_ok() {
+            log::debug!("sent buffer routing snapshot for device dump");
+            if let Some(hooks) = &self.test_hooks {
+              hooks.buffer_routing_reply_sent();
+            }
+          }
         }
       },
       LoggerControl::FlushState(completion_tx) => {
