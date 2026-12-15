@@ -156,6 +156,68 @@ async fn marker_keeps_later_flags_compacted_ahead_of_it() -> anyhow::Result<()> 
   Ok(())
 }
 
+/// A journal full of the previous process's flags still admits the marker: the rotation that makes
+/// room compacts without the flags it replaces.
+#[tokio::test]
+async fn process_start_fits_in_a_journal_full_of_flags() -> anyhow::Result<()> {
+  let directory = TempDir::new()?;
+  let clock = Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC)));
+  let stats = bd_client_stats_store::Collector::default().scope("test");
+  let registry = Arc::new(RetentionRegistry::new(IntWatch::new_for_testing(0)));
+  let config = PersistentStoreConfig {
+    initial_buffer_size: 4096,
+    max_capacity_bytes: 4096,
+    ..Default::default()
+  };
+  let open = async || {
+    VersionedKVStore::new(
+      directory.path(),
+      "state",
+      config.clone(),
+      clock.clone(),
+      registry.clone(),
+      &stats,
+    )
+    .await
+  };
+  let (mut store, _) = open().await?;
+  store
+    .insert(Scope::System, "sid".to_string(), make_string_value("same"))
+    .await?;
+  let value = make_string_value(&"x".repeat(100));
+  let mut flags = 0;
+  loop {
+    match store
+      .insert(
+        Scope::FeatureFlagExposure,
+        format!("flag{flags}"),
+        value.clone(),
+      )
+      .await
+    {
+      Ok(_) => flags += 1,
+      Err(UpdateError::CapacityExceeded) => break,
+      Err(error) => return Err(error.into()),
+    }
+  }
+  assert!(flags > 0);
+
+  store.start_process(ProcessStart { id: 3 }).await?;
+  assert_eq!(store.persistence_mode(), crate::PersistenceMode::Persistent);
+  assert_eq!(store.get(Scope::FeatureFlagExposure, "flag0"), None);
+  drop(store);
+
+  let (store, loss) = open().await?;
+  assert_eq!(loss, DataLoss::None);
+  assert_eq!(store.get(Scope::FeatureFlagExposure, "flag0"), None);
+  assert_eq!(
+    store.get(Scope::System, "sid"),
+    Some(&make_string_value("same"))
+  );
+  assert!(store.get(Scope::System, "ps").is_some());
+  Ok(())
+}
+
 #[tokio::test]
 async fn reserved_key_rejects_ordinary_writes() -> anyhow::Result<()> {
   let clock = Arc::new(TestTimeProvider::new(datetime!(2026-01-01 00:00:00 UTC)));

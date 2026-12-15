@@ -439,10 +439,23 @@ impl PersistentStore {
     &mut self,
     value: &StateValue,
   ) -> Result<PersistentOperation<u64>, UpdateError> {
-    let timestamp = self
+    // Drop the flags first so a rotation needed to admit the marker compacts without them. The
+    // marker is then rejected for capacity only when system state alone fills the journal.
+    let old_flags = std::mem::take(&mut self.cached_map.feature_flags);
+    let generation = self.current_generation;
+    let timestamp = match self
       .try_insert_with_rotation(Scope::System, PROCESS_START_KEY, value)
-      .await?;
-    self.cached_map.feature_flags.clear();
+      .await
+    {
+      Ok(timestamp) => timestamp,
+      Err(error) => {
+        // Without a rotation the journal still holds the flags, so keep them live to match reopen.
+        if self.current_generation == generation {
+          self.cached_map.feature_flags = old_flags;
+        }
+        return Err(error);
+      },
+    };
     self.cached_map.insert(
       Scope::System,
       PROCESS_START_KEY.to_string(),

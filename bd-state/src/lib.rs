@@ -737,8 +737,8 @@ impl Store {
     }))
   }
 
-  /// Drops the previous process's feature flags. A process-start marker replaces the per-flag
-  /// deletions; if the journal cannot admit it, the flags are deleted one by one instead.
+  /// Drops the previous process's feature flags, with one process-start marker when given and
+  /// otherwise with one deletion per flag.
   async fn reset_feature_flags(&self, process_start: Option<ProcessStart>) {
     if let Some(process_start) = process_start {
       let mut locked = self.inner.write().await;
@@ -759,12 +759,14 @@ impl Store {
                 .unwrap_or_else(|_| OffsetDateTime::now_utc()),
             );
           }
-          return;
         },
-        Err(e) => {
-          log::debug!("failed to record process start, deleting feature flags instead: {e}");
-        },
+        // The marker is rejected only when system state alone (nearly) fills the journal, where
+        // per-flag deletions would not fit either. The previous flags then usually stay live, as
+        // they would if the deletions failed; if a rotation already compacted them away, they are
+        // gone from both the live state and the journal.
+        Err(e) => log::debug!("failed to record process start: {e}"),
       }
+      return;
     }
 
     // Ignore errors during clearing - we'll proceed with whatever state we have.
