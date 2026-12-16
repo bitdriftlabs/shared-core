@@ -5,6 +5,10 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
+#[path = "./workflow_case.rs"]
+mod workflow_case;
+
+use self::workflow_case::{Step, log, run_case, run_case_with_kind};
 use crate::config::{
   ActionEmitMetric,
   ActionFlushBuffers,
@@ -29,8 +33,6 @@ use crate::workflow::{
   WorkflowResultStats,
   command_details,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use bd_log_matcher::builder::{
   and,
   field_double_equals,
@@ -60,7 +62,6 @@ use bd_log_primitives::{
   Log,
   LogBinaryData,
   LogFields,
-  LogLevel,
   LogMapData,
   LogMessage,
   SPAN_RESULT_CANCELED,
@@ -131,7 +132,7 @@ use bd_test_helpers::workflow::{
 };
 use bd_workflow_stats::workflow::{WorkflowDebugStateKey, WorkflowDebugTransitionType};
 use pretty_assertions::assert_eq;
-use protobuf::{Enum as _, Message, MessageField};
+use protobuf::MessageField;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
@@ -146,26 +147,7 @@ fn test_global_init() {
   bd_test_helpers_core::test_global_init();
 }
 
-// Keep the native event clock, protobuf bytes, actions, and run states in one exported case.
-type BrowserFixtureInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>);
-type BrowserFixtureRollInput<'a> = (&'a str, i64, i64, &'a [&'a str], Option<&'a str>, u32);
-
-struct BrowserFixtureEvent<'a> {
-  message: &'a str,
-  now_offset_ms: i64,
-  occurred_offset_ms: i64,
-  expected_actions: &'a [&'a str],
-  user: Option<&'a str>,
-  sampled_roll: u32,
-  log_level: LogLevel,
-  log_type: LogType,
-}
-
-fn browser_lcg_events<'a>(
-  messages: &[&'a str],
-  prefix: &[&'a str],
-  count: usize,
-) -> Vec<BrowserFixtureRollInput<'a>> {
+fn generated_steps<'a>(messages: &[&'a str], prefix: &[&'a str], count: usize) -> Vec<Step<'a>> {
   let mut seed = 0x1bad_f00d_u64;
   (0 .. count)
     .map(|index| {
@@ -180,199 +162,13 @@ fn browser_lcg_events<'a>(
       } else {
         now_ms
       };
-      (message, now_ms, occurred_ms, &[][..], None, 0)
+      log(message, now_ms).occurred(occurred_ms).observe()
     })
     .collect()
-}
-
-fn browser_workflow_fixture(
-  proto: workflow_proto::Workflow,
-  source: &str,
-  events: &[(&str, i64, i64, &[&str])],
-) -> Value {
-  let events = events
-    .iter()
-    .map(|&(message, now_ms, occurred_ms, actions)| (message, now_ms, occurred_ms, actions, None))
-    .collect::<Vec<_>>();
-  browser_workflow_fixture_with_user(proto, source, &events)
-}
-
-fn browser_workflow_fixture_with_user(
-  proto: workflow_proto::Workflow,
-  source: &str,
-  events: &[BrowserFixtureInput<'_>],
-) -> Value {
-  let events = events
-    .iter()
-    .map(|&(message, now_ms, occurred_ms, actions, user)| {
-      (message, now_ms, occurred_ms, actions, user, 0)
-    })
-    .collect::<Vec<_>>();
-  browser_workflow_fixture_with_roll(proto, source, &events, true)
-}
-
-fn browser_workflow_fixture_with_roll(
-  proto: workflow_proto::Workflow,
-  source: &str,
-  events: &[BrowserFixtureRollInput<'_>],
-  assert_expected_actions: bool,
-) -> Value {
-  let events = events
-    .iter()
-    .map(
-      |&(message, now_offset_ms, occurred_offset_ms, expected_actions, user, sampled_roll)| {
-        BrowserFixtureEvent {
-          message,
-          now_offset_ms,
-          occurred_offset_ms,
-          expected_actions,
-          user,
-          sampled_roll,
-          log_level: log_level::DEBUG,
-          log_type: LogType::NORMAL,
-        }
-      },
-    )
-    .collect::<Vec<_>>();
-  browser_workflow_fixture_from_events(proto, source, &events, assert_expected_actions)
-}
-
-fn browser_workflow_fixture_from_events(
-  proto: workflow_proto::Workflow,
-  source: &str,
-  events: &[BrowserFixtureEvent<'_>],
-  assert_expected_actions: bool,
-) -> Value {
-  let id = proto.id.clone();
-  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
-  let mut workflow = AnnotatedWorkflow::new(config);
-  let wire = workflow_proto::WorkflowsConfiguration {
-    workflows: vec![proto],
-    ..Default::default()
-  };
-  let base_time = datetime!(2023-01-01 00:00 UTC);
-  let base_ms = base_time.unix_timestamp() * 1000;
-  let mut output = Vec::new();
-  for (index, event) in events.iter().enumerate() {
-    let BrowserFixtureEvent {
-      message,
-      now_offset_ms,
-      occurred_offset_ms,
-      expected_actions,
-      user,
-      sampled_roll,
-      log_level,
-      log_type,
-    } = *event;
-    let now = base_time + now_offset_ms.milliseconds();
-    let occurred_at = base_time + occurred_offset_ms.milliseconds();
-    let mut log = TestLog::new(message)
-      .with_occurred_at(occurred_at)
-      .with_now(now)
-      .with_log_level(log_level)
-      .with_log_type(log_type);
-    if let Some(user) = user {
-      log = log.with_tags(labels! { "user" => user });
-    }
-    let result = workflow.process_log_with_roll(log, sampled_roll);
-    let actions = browser_fixture_metric_actions(&result);
-    if assert_expected_actions {
-      assert_eq!(
-        actions, expected_actions,
-        "fixture event {index}: {message}"
-      );
-    }
-    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
-      .map(|index| workflow.traversals_state_list(index))
-      .collect();
-    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
-      .runs()
-      .iter()
-      .map(|run| {
-        run
-          .traversals
-          .iter()
-          .map(|traversal| {
-            traversal
-              .extractions
-              .fields
-              .iter()
-              .map(|(k, v)| (k.clone(), v.clone()))
-              .collect()
-          })
-          .collect()
-      })
-      .collect();
-    output.push(json!({
-      "message": message,
-      "fields": user.map_or_else(|| json!({}), |value| json!({ "user": value })),
-      "nowMs": base_ms + now_offset_ms,
-      "occurredAtMs": base_ms + occurred_offset_ms,
-      "sampledRoll": sampled_roll,
-      "level": match log_level {
-        log_level::TRACE => "trace",
-        log_level::DEBUG => "debug",
-        log_level::INFO => "info",
-        log_level::WARNING => "warning",
-        log_level::ERROR => "error",
-        log_level::CRITICAL => "critical",
-        _ => panic!("unsupported fixture log level"),
-      },
-      "logType": log_type.value(),
-      "actions": actions,
-      "runs": runs,
-      "savedFields": saved_fields,
-      "tracingActive": workflow.runs().iter().any(Run::tracing_active),
-    }));
-  }
-  json!({
-    "id": id,
-    "source": source,
-    "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
-    "events": output,
-  })
-}
-
-fn browser_fixture_metric_actions(result: &WorkflowResult<'_>) -> Vec<String> {
-  result
-    .triggered_actions
-    .iter()
-    .map(|action| match action {
-      TriggeredAction::EmitMetric(metric) | TriggeredAction::EmitMetricParallelRun(metric) => {
-        let ValueIncrement::Fixed(value) = &metric.increment else {
-          panic!("fixture only supports fixed metrics");
-        };
-        format!("metric:{}:{value}", metric.id)
-      },
-      TriggeredAction::StartTracing => "startTracing".to_string(),
-      _ => panic!("unexpected fixture action"),
-    })
-    .collect()
-}
-
-fn browser_fixture_generated_logs(result: &WorkflowResult<'_>) -> Vec<Value> {
-  result
-    .logs_to_inject
-    .iter()
-    .map(|(id, log)| {
-      json!({
-        "id": id,
-        "message": log.message.as_str(),
-        "logType": log.log_type.value(),
-        "fields": log.fields.iter().map(|(key, value)| (key.as_ref(), value.as_str())).collect::<BTreeMap<_, _>>(),
-      })
-    })
-    .collect()
-}
-
-fn maybe_write_browser_fixture(env_key: &str, fixture: &Value) {
-  if let Ok(path) = std::env::var(env_key) {
-    std::fs::write(path, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
-  }
 }
 
 #[test]
-fn export_browser_counted_workflow_fixture() {
+fn counted_workflow() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -387,20 +183,18 @@ fn export_browser_counted_workflow_fixture() {
     &[make_emit_counter_action("done", metric_value(1), vec![])],
   );
   let proto = WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_counted_workflow_fixture",
-    &[
-      ("foo", 0, 0, &[]),
-      ("foo", 100, 100, &["metric:hits:1"]),
-      ("bar", 200, 200, &["metric:done:1"]),
+    [
+      log("foo", 0),
+      log("foo", 100).expect(&["metric:hits:1"]),
+      log("bar", 200).expect(&["metric:done:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_COUNTED_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_boolean_log_matcher_workflow_fixture() {
+fn boolean_log_matcher_workflow() {
   // The three branches also exercise a missing field and a negated field match.
   let matcher = and(vec![
     or(vec![message_equals("go"), field_equals("user", "admin")]),
@@ -419,24 +213,26 @@ fn export_browser_boolean_log_matcher_workflow_fixture() {
   );
   let b = b.declare_transition(&a, rule!(message_equals("reset")));
   let proto = WorkflowBuilder::new("native-boolean-log", &[&a, &b]).build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_boolean_log_matcher_workflow_fixture",
-    &[
-      ("go", 0, 0, &["metric:boolean-hit:1"], None),
-      ("reset", 100, 100, &[], None),
-      ("noise", 200, 200, &["metric:boolean-hit:1"], Some("admin")),
-      ("reset", 300, 300, &[], None),
-      ("go", 400, 400, &[], Some("blocked")),
-      ("noise", 500, 500, &[], Some("alice")),
-      ("go", 600, 600, &["metric:boolean-hit:1"], Some("alice")),
+    [
+      log("go", 0).expect(&["metric:boolean-hit:1"]),
+      log("reset", 100),
+      log("noise", 200)
+        .field("user", "admin")
+        .expect(&["metric:boolean-hit:1"]),
+      log("reset", 300),
+      log("go", 400).field("user", "blocked"),
+      log("noise", 500).field("user", "alice"),
+      log("go", 600)
+        .field("user", "alice")
+        .expect(&["metric:boolean-hit:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_BOOLEAN_LOG_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_special_log_tag_workflow_fixture() {
+fn special_log_tag_workflow() {
   let a = state("A").declare_transition_with_actions(
     &state("B"),
     rule!(or(vec![
@@ -453,61 +249,27 @@ fn export_browser_special_log_tag_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-special-log-tags", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let events = [
-    ("debug-normal", log_level::DEBUG, LogType::NORMAL, &[][..]),
-    (
-      "info-normal",
-      log_level::INFO,
-      LogType::NORMAL,
-      &["metric:special-tag:1"][..],
-    ),
-    (
-      "debug-resource",
-      log_level::DEBUG,
-      LogType::RESOURCE,
-      &["metric:special-tag:1"][..],
-    ),
-    (
-      "warning-normal",
-      log_level::WARNING,
-      LogType::NORMAL,
-      &[][..],
-    ),
-    (
-      "info-resource",
-      log_level::INFO,
-      LogType::RESOURCE,
-      &["metric:special-tag:1"][..],
-    ),
-    ("debug-span", log_level::DEBUG, LogType::SPAN, &[][..]),
-  ];
-  let events = events
-    .iter()
-    .enumerate()
-    .map(
-      |(index, &(message, log_level, log_type, expected_actions))| BrowserFixtureEvent {
-        message,
-        now_offset_ms: i64::try_from(index).unwrap() * 100,
-        occurred_offset_ms: i64::try_from(index).unwrap() * 100,
-        expected_actions,
-        user: None,
-        sampled_roll: 0,
-        log_level,
-        log_type,
-      },
-    )
-    .collect::<Vec<_>>();
-  let fixture = browser_workflow_fixture_from_events(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_special_log_tag_workflow_fixture",
-    &events,
-    true,
+    [
+      log("debug-normal", 0),
+      log("info-normal", 100)
+        .tags(log_level::INFO, LogType::NORMAL)
+        .expect(&["metric:special-tag:1"]),
+      log("debug-resource", 200)
+        .tags(log_level::DEBUG, LogType::RESOURCE)
+        .expect(&["metric:special-tag:1"]),
+      log("warning-normal", 300).tags(log_level::WARNING, LogType::NORMAL),
+      log("info-resource", 400)
+        .tags(log_level::INFO, LogType::RESOURCE)
+        .expect(&["metric:special-tag:1"]),
+      log("debug-span", 500).tags(log_level::DEBUG, LogType::SPAN),
+    ],
   );
-  maybe_write_browser_fixture("BROWSER_SPECIAL_TAG_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_timeout_workflow_fixture() {
+fn timeout_workflow() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -518,19 +280,17 @@ fn export_browser_timeout_workflow_fixture() {
     &[make_emit_counter_action("expired", metric_value(1), vec![])],
   );
   let proto = WorkflowBuilder::new("native-timeout", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_timeout_workflow_fixture",
-    &[
-      ("foo", 0, 0, &[]),
-      ("noise", 1000, 1000, &["metric:expired:1"]),
+    [
+      log("foo", 0),
+      log("noise", 1000).expect(&["metric:expired:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_TIMEOUT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_zero_timeout_workflow_fixture() {
+fn zero_state_timeout_fires_on_next_log() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -545,22 +305,23 @@ fn export_browser_zero_timeout_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-zero-timeout", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  let steps = run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_zero_timeout_workflow_fixture",
-    &[
-      ("enter", 0, 0, &[]),
-      ("next", 1, 1, &["metric:immediate:1"]),
-      ("next", 2, 2, &[]),
-      ("enter", 3, 3, &[]),
-      ("next", 4, 4, &["metric:immediate:1"]),
+    [
+      log("enter", 0),
+      log("next", 1).expect(&["metric:immediate:1"]),
+      log("next", 2),
+      log("enter", 3),
+      log("next", 4).expect(&["metric:immediate:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_ZERO_TIMEOUT_FIXTURE_OUT", &fixture);
+  assert_eq!(steps[0].runs, [["B"]]);
+  assert!(steps[1].stats.processed_timeout);
+  assert_eq!(steps[1].runs, [["A"]]);
 }
 
 #[test]
-fn export_browser_duration_limit_workflow_fixture() {
+fn duration_limit_workflow() {
   let c = state("C");
   let b = state("B").declare_transition_with_actions(
     &c,
@@ -575,23 +336,21 @@ fn export_browser_duration_limit_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-duration-limit", &[&a, &b, &c])
     .with_duration_limit(1.seconds())
     .build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_duration_limit_workflow_fixture",
-    &[
-      ("start", 0, 0, &[]),
-      ("finish", 1000, 1000, &["metric:completed:1"]),
-      ("start", 2000, 2000, &[]),
-      ("finish", 3001, 3001, &[]),
-      ("start", 4000, 4000, &[]),
-      ("finish", 4500, 4500, &["metric:completed:1"]),
+    [
+      log("start", 0),
+      log("finish", 1000).expect(&["metric:completed:1"]),
+      log("start", 2000),
+      log("finish", 3001),
+      log("start", 4000),
+      log("finish", 4500).expect(&["metric:completed:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_DURATION_LIMIT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_matched_log_limit_workflow_fixture() {
+fn matched_log_limit_workflow() {
   let c = state("C");
   let b = state("B").declare_transition_with_actions(
     &c,
@@ -610,21 +369,19 @@ fn export_browser_matched_log_limit_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-matched-log-limit", &[&a, &b, &c])
     .with_log_limit(1)
     .build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_matched_log_limit_workflow_fixture",
-    &[
-      ("start", 0, 0, &["metric:started:1"]),
-      ("finish", 100, 100, &[]),
-      ("start", 200, 200, &["metric:started:1"]),
-      ("finish", 300, 300, &[]),
+    [
+      log("start", 0).expect(&["metric:started:1"]),
+      log("finish", 100),
+      log("start", 200).expect(&["metric:started:1"]),
+      log("finish", 300),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_MATCHED_LOG_LIMIT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_parallel_workflow_fixture() {
+fn parallel_workflow() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -637,20 +394,18 @@ fn export_browser_parallel_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-parallel", &[&a, &b, &c])
     .with_parallel_execution(Some(3))
     .build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_parallel_workflow_fixture",
-    &[
-      ("start", 0, 0, &[]),
-      ("start", 100, 100, &[]),
-      ("hit", 200, 200, &["metric:hits:1", "metric:hits:1"]),
+    [
+      log("start", 0),
+      log("start", 100),
+      log("hit", 200).expect(&["metric:hits:1", "metric:hits:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_PARALLEL_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_long_parallel_count_workflow_fixture() {
+fn long_parallel_count_workflow() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -667,35 +422,28 @@ fn export_browser_long_parallel_count_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-long-parallel-count", &[&a, &b, &c])
     .with_parallel_execution(Some(3))
     .build();
-  let events = browser_lcg_events(
+  let events = generated_steps(
     &["start", "hit", "noise"],
     &["start", "start", "hit", "hit"],
     128,
   );
-  let fixture = browser_workflow_fixture_with_roll(
-    proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_long_parallel_count_workflow_fixture",
-    &events,
-    false,
-  );
-  let output = fixture["events"].as_array().unwrap();
+  let output = run_case(proto, events);
   let mut observed_parallel_completion = false;
   for event in output {
-    let message = event["message"].as_str().unwrap();
-    let actions = event["actions"].as_array().unwrap();
+    let message = event.message.as_str();
+    let actions = event.actions;
     assert!(actions.len() <= 3);
     observed_parallel_completion |= actions.len() > 1;
     for action in actions {
       assert_eq!(message, "hit");
-      assert_eq!(action.as_str(), Some("metric:completed:1"));
+      assert_eq!(action, "metric:completed:1");
     }
   }
   assert!(observed_parallel_completion);
-  maybe_write_browser_fixture("BROWSER_LONG_PARALLEL_COUNT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_sampled_workflow_fixture() {
+fn sampled_workflow() {
   // The injected roll is shared by the native workflow's matchers for one incoming log.
   let sampled = LogMatcher {
     matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
@@ -718,23 +466,24 @@ fn export_browser_sampled_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-sampled", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let fixture = browser_workflow_fixture_with_roll(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_sampled_workflow_fixture",
-    &[
-      ("first", 0, 0, &[], None, 500_000),
-      ("second", 100, 100, &["metric:sampled:1"], None, 499_999),
-      ("third", 200, 200, &["metric:sampled:1"], None, 0),
-      ("fourth", 300, 300, &[], None, 999_999),
-      ("fifth", 400, 400, &["metric:sampled:1"], None, 499_999),
+    [
+      log("first", 0).roll(500_000),
+      log("second", 100)
+        .roll(499_999)
+        .expect(&["metric:sampled:1"]),
+      log("third", 200).roll(0).expect(&["metric:sampled:1"]),
+      log("fourth", 300).roll(999_999),
+      log("fifth", 400)
+        .roll(499_999)
+        .expect(&["metric:sampled:1"]),
     ],
-    true,
   );
-  maybe_write_browser_fixture("BROWSER_SAMPLED_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_numeric_field_workflow_fixture() {
+fn numeric_field_workflow() {
   let a = state("A").declare_transition_with_actions(
     &state("B"),
     rule!(field_double_equals("user", 1.5)),
@@ -744,25 +493,31 @@ fn export_browser_numeric_field_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-numeric-field", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_numeric_field_workflow_fixture",
-    &[
-      ("exact", 0, 0, &["metric:numeric:1"], Some("1.5")),
-      ("decimal", 100, 100, &["metric:numeric:1"], Some("1.50")),
-      ("leading-space", 200, 200, &[], Some(" 1.5")),
-      ("plus", 300, 300, &["metric:numeric:1"], Some("+1.5")),
-      ("exponent", 400, 400, &["metric:numeric:1"], Some("1.5e0")),
-      ("hex", 500, 500, &[], Some("0x1.8")),
-      ("nan", 600, 600, &[], Some("NaN")),
-      ("unset", 700, 700, &[], None),
+    [
+      log("exact", 0)
+        .field("user", "1.5")
+        .expect(&["metric:numeric:1"]),
+      log("decimal", 100)
+        .field("user", "1.50")
+        .expect(&["metric:numeric:1"]),
+      log("leading-space", 200).field("user", " 1.5"),
+      log("plus", 300)
+        .field("user", "+1.5")
+        .expect(&["metric:numeric:1"]),
+      log("exponent", 400)
+        .field("user", "1.5e0")
+        .expect(&["metric:numeric:1"]),
+      log("hex", 500).field("user", "0x1.8"),
+      log("nan", 600).field("user", "NaN"),
+      log("unset", 700),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_NUMERIC_FIELD_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_int_field_workflow_fixtures() {
+fn int_field_workflow() {
   // Native parses string fields as f64 before the saturating i32 cast. Keep zero and boundary
   // behavior in separate configurations so each event's action identifies the comparison.
   for (name, expected, cases) in [
@@ -770,43 +525,41 @@ fn export_browser_int_field_workflow_fixtures() {
       "zero",
       0,
       vec![
-        ("zero", 0, 0, vec!["metric:int-zero:1"], Some("0")),
-        (
-          "positive-fraction",
-          100,
-          100,
-          vec!["metric:int-zero:1"],
-          Some("0.9"),
-        ),
-        (
-          "negative-fraction",
-          200,
-          200,
-          vec!["metric:int-zero:1"],
-          Some("-0.9"),
-        ),
-        ("nan", 300, 300, vec!["metric:int-zero:1"], Some("NaN")),
-        ("nonzero", 400, 400, vec![], Some("1.1")),
-        ("whitespace", 500, 500, vec![], Some(" 0")),
-        ("missing", 600, 600, vec![], None),
+        log("zero", 0)
+          .field("user", "0")
+          .expect(&["metric:int-zero:1"]),
+        log("positive-fraction", 100)
+          .field("user", "0.9")
+          .expect(&["metric:int-zero:1"]),
+        log("negative-fraction", 200)
+          .field("user", "-0.9")
+          .expect(&["metric:int-zero:1"]),
+        log("nan", 300)
+          .field("user", "NaN")
+          .expect(&["metric:int-zero:1"]),
+        log("nonzero", 400).field("user", "1.1"),
+        log("whitespace", 500).field("user", " 0"),
+        log("missing", 600),
       ],
     ),
     (
       "max",
       i32::MAX,
       vec![
-        ("exact", 0, 0, vec!["metric:int-max:1"], Some("2147483647")),
-        (
-          "overflow",
-          100,
-          100,
-          vec!["metric:int-max:1"],
-          Some("2147483648"),
-        ),
-        ("huge", 200, 200, vec!["metric:int-max:1"], Some("1e100")),
-        ("infinite", 300, 300, vec!["metric:int-max:1"], Some("inf")),
-        ("below", 400, 400, vec![], Some("2147483646")),
-        ("invalid", 500, 500, vec![], Some("0x7fffffff")),
+        log("exact", 0)
+          .field("user", "2147483647")
+          .expect(&["metric:int-max:1"]),
+        log("overflow", 100)
+          .field("user", "2147483648")
+          .expect(&["metric:int-max:1"]),
+        log("huge", 200)
+          .field("user", "1e100")
+          .expect(&["metric:int-max:1"]),
+        log("infinite", 300)
+          .field("user", "inf")
+          .expect(&["metric:int-max:1"]),
+        log("below", 400).field("user", "2147483646"),
+        log("invalid", 500).field("user", "0x7fffffff"),
       ],
     ),
   ] {
@@ -839,24 +592,12 @@ fn export_browser_int_field_workflow_fixtures() {
     let proto = WorkflowBuilder::new(&format!("native-int-{name}"), &[&a, &b])
       .with_parallel_execution(Some(4))
       .build();
-    let borrowed_cases = cases
-      .iter()
-      .map(|(message, now, occurred, actions, user)| {
-        (*message, *now, *occurred, actions.as_slice(), *user)
-      })
-      .collect::<Vec<_>>();
-    let fixture = browser_workflow_fixture_with_user(
-      proto,
-      "bd-workflows/src/workflow_test.rs::export_browser_int_field_workflow_fixtures",
-      &borrowed_cases,
-    );
-    let key = format!("BROWSER_INT_{}_FIXTURE_OUT", name.to_ascii_uppercase());
-    maybe_write_browser_fixture(&key, &fixture);
+    run_case(proto, cases);
   }
 }
 
 #[test]
-fn export_browser_version_field_workflow_fixture() {
+fn version_field_workflow() {
   // Native version ordering compares mixed numeric/text segments rather than standard semver.
   let matcher = LogMatcher {
     matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
@@ -886,36 +627,30 @@ fn export_browser_version_field_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-version-field", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_version_field_workflow_fixture",
-    &[
-      ("greater-text", 0, 0, &[], Some("1.5.fox")),
-      ("less-text", 100, 100, &["metric:version:1"], Some("1.5.fo")),
-      (
-        "zero-padded",
-        200,
-        200,
-        &["metric:version:1"],
-        Some("1.05.fo"),
-      ),
-      (
-        "extra-zero",
-        300,
-        300,
-        &["metric:version:1"],
-        Some("1.5.fo.0"),
-      ),
-      ("mixed", 400, 400, &["metric:version:1"], Some("1.5.1.0")),
-      ("later-major", 500, 500, &[], Some("2.0")),
-      ("unset", 600, 600, &[], None),
+    [
+      log("greater-text", 0).field("user", "1.5.fox"),
+      log("less-text", 100)
+        .field("user", "1.5.fo")
+        .expect(&["metric:version:1"]),
+      log("zero-padded", 200)
+        .field("user", "1.05.fo")
+        .expect(&["metric:version:1"]),
+      log("extra-zero", 300)
+        .field("user", "1.5.fo.0")
+        .expect(&["metric:version:1"]),
+      log("mixed", 400)
+        .field("user", "1.5.1.0")
+        .expect(&["metric:version:1"]),
+      log("later-major", 500).field("user", "2.0"),
+      log("unset", 600),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_VERSION_FIELD_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_json_path_workflow_fixture() {
+fn json_path_workflow() {
   let matcher = LogMatcher {
     matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
       match_type: Some(base_log_matcher::Match_type::TagMatch(
@@ -962,73 +697,70 @@ fn export_browser_json_path_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-json-path", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_json_path_workflow_fixture",
-    &[
-      (
-        "match",
-        0,
-        0,
-        &["metric:json_path:1"],
-        Some(r#"{"items":[{"inner":"value"}]}"#),
-      ),
-      (
-        "other",
-        100,
-        100,
-        &[],
-        Some(r#"{"items":[{"inner":"other"}]}"#),
-      ),
-      ("empty", 200, 200, &[], Some(r#"{"items":[]}"#)),
-      (
-        "duplicate",
-        300,
-        300,
-        &["metric:json_path:1"],
-        Some(r#"{"items":[{"inner":"value"}],"items":[{"inner":"other"}]}"#),
-      ),
-      (
-        "extra",
-        400,
-        400,
-        &["metric:json_path:1"],
-        Some(r#"{"items":[{"inner":"value"}],"extra":null}"#),
-      ),
-      ("unset", 500, 500, &[], None),
+    [
+      log("match", 0)
+        .field("user", r#"{"items":[{"inner":"value"}]}"#)
+        .expect(&["metric:json_path:1"]),
+      log("other", 100).field("user", r#"{"items":[{"inner":"other"}]}"#),
+      log("empty", 200).field("user", r#"{"items":[]}"#),
+      log("duplicate", 300)
+        .field(
+          "user",
+          r#"{"items":[{"inner":"value"}],"items":[{"inner":"other"}]}"#,
+        )
+        .expect(&["metric:json_path:1"]),
+      log("extra", 400)
+        .field("user", r#"{"items":[{"inner":"value"}],"extra":null}"#)
+        .expect(&["metric:json_path:1"]),
+      log("unset", 500),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_JSON_PATH_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_regex_workflow_fixture() {
-  let a = state("A").declare_transition_with_actions(
-    &state("B"),
-    rule!(message_regex_matches(r"(?i)^err(or)?[0-9]{2}$")),
-    &[make_emit_counter_action("regex", metric_value(1), vec![])],
-  );
-  let b = state("B");
-  let proto = WorkflowBuilder::new("native-regex", &[&a, &b])
-    .with_parallel_execution(Some(4))
-    .build();
-  let fixture = browser_workflow_fixture(
-    proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_regex_workflow_fixture",
-    &[
-      ("err12", 0, 0, &["metric:regex:1"]),
-      ("ERROR34", 100, 100, &["metric:regex:1"]),
-      ("error5", 200, 200, &[]),
-      ("error56", 300, 300, &["metric:regex:1"]),
-      ("xxerror78", 400, 400, &[]),
-      ("error99\n", 500, 500, &[]),
-    ],
-  );
-  maybe_write_browser_fixture("BROWSER_REGEX_FIXTURE_OUT", &fixture);
+fn regex_workflow() {
+  // Inline flags are valid in Rust. Clients without that syntax can test rejection and
+  // still replay the same inputs using the portable equivalent.
+  for (id, kind, pattern) in [
+    (
+      "native-regex",
+      "inline-regex-flags",
+      r"(?i)^err(or)?[0-9]{2}$",
+    ),
+    (
+      "portable-regex",
+      "workflow",
+      r"^[Ee][Rr][Rr]([Oo][Rr])?[0-9]{2}$",
+    ),
+  ] {
+    let a = state("A").declare_transition_with_actions(
+      &state("B"),
+      rule!(message_regex_matches(pattern)),
+      &[make_emit_counter_action("regex", metric_value(1), vec![])],
+    );
+    let b = state("B");
+    let proto = WorkflowBuilder::new(id, &[&a, &b])
+      .with_parallel_execution(Some(4))
+      .build();
+    run_case_with_kind(
+      kind,
+      proto,
+      [
+        log("err12", 0).expect(&["metric:regex:1"]),
+        log("ERROR34", 100).expect(&["metric:regex:1"]),
+        log("error5", 200),
+        log("error56", 300).expect(&["metric:regex:1"]),
+        log("xxerror78", 400),
+        log("error99\n", 500),
+      ],
+    );
+  }
 }
 
 #[test]
-fn export_browser_default_string_value_workflow_fixture() {
+fn default_string_value_workflow() {
   use bd_proto::protos::value_matcher::value_matcher::StringValueMatch;
 
   // The oneof was added after the original value field. Native treats its absence as "".
@@ -1056,20 +788,18 @@ fn export_browser_default_string_value_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-default-string-value", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_default_string_value_workflow_fixture",
-    &[
-      ("nonempty", 0, 0, &[]),
-      ("", 100, 100, &["metric:empty:1"]),
-      ("", 200, 200, &["metric:empty:1"]),
+    [
+      log("nonempty", 0),
+      log("", 100).expect(&["metric:empty:1"]),
+      log("", 200).expect(&["metric:empty:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_DEFAULT_STRING_VALUE_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_new_session_workflow_fixture() {
+fn new_session_workflow() {
   let c = state("C");
   let b = state("B").declare_transition_with_actions(
     &c,
@@ -1082,93 +812,23 @@ fn export_browser_new_session_workflow_fixture() {
     &[make_emit_counter_action("session", metric_value(1), vec![])],
   );
   let proto = WorkflowBuilder::new("native-new-session", &[&a, &b, &c]).build();
-  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
-  let mut workflow = AnnotatedWorkflow::new(config);
-  let wire = workflow_proto::WorkflowsConfiguration {
-    workflows: vec![proto],
-    ..Default::default()
-  };
-  let base_time = datetime!(2023-01-01 00:00 UTC);
-  let base_ms = base_time.unix_timestamp() * 1000;
-  let mut prior_session = "";
-  let mut output = Vec::new();
-  for (message, offset_ms, session_id, expected_actions) in [
-    (
-      "foo",
-      0,
-      "session-1",
-      &["metric:session:1", "metric:log:1"][..],
-    ),
-    ("foo", 100, "session-1", &[][..]),
-    (
-      "foo",
-      200,
-      "session-2",
-      &["metric:session:1", "metric:log:1"][..],
-    ),
-    ("other", 300, "session-2", &[][..]),
-  ] {
-    let now = base_time + offset_ms.milliseconds();
-    let make_log = || {
-      TestLog::new(message)
-        .with_occurred_at(now)
-        .with_now(now)
-        .with_session(session_id)
-    };
-    let mut actions = Vec::new();
-    if prior_session != session_id {
-      workflow.workflow.remove_all_runs();
-      actions.extend(browser_fixture_metric_actions(
-        &workflow.process_session_start(make_log()),
-      ));
-      prior_session = session_id;
-    }
-    actions.extend(browser_fixture_metric_actions(
-      &workflow.process_log(make_log()),
-    ));
-    assert_eq!(actions, expected_actions);
-    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
-      .map(|index| workflow.traversals_state_list(index))
-      .collect();
-    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
-      .runs()
-      .iter()
-      .map(|run| {
-        run
-          .traversals
-          .iter()
-          .map(|traversal| {
-            traversal
-              .extractions
-              .fields
-              .iter()
-              .map(|(k, v)| (k.clone(), v.clone()))
-              .collect()
-          })
-          .collect()
-      })
-      .collect();
-    output.push(json!({
-      "message": message,
-      "sessionId": session_id,
-      "nowMs": base_ms + offset_ms,
-      "occurredAtMs": base_ms + offset_ms,
-      "actions": actions,
-      "runs": runs,
-      "savedFields": saved_fields,
-    }));
-  }
-  let fixture = json!({
-    "id": "native-new-session",
-    "source": "bd-workflows/src/workflow_test.rs::export_browser_new_session_workflow_fixture",
-    "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
-    "events": output,
-  });
-  maybe_write_browser_fixture("BROWSER_NEW_SESSION_FIXTURE_OUT", &fixture);
+  run_case(
+    proto,
+    [
+      log("foo", 0)
+        .session("session-1")
+        .expect(&["metric:session:1", "metric:log:1"]),
+      log("foo", 100).session("session-1"),
+      log("foo", 200)
+        .session("session-2")
+        .expect(&["metric:session:1", "metric:log:1"]),
+      log("other", 300).session("session-2"),
+    ],
+  );
 }
 
 #[test]
-fn export_browser_state_change_workflow_fixture() {
+fn state_change_workflow() {
   let b = state("B");
   let a = state("A").declare_transition_with_actions(
     &b,
@@ -1178,114 +838,25 @@ fn export_browser_state_change_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-state-change", &[&a, &b])
     .with_parallel_execution(Some(4))
     .build();
-  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
-  let mut workflow = AnnotatedWorkflow::new(config);
-  let wire = workflow_proto::WorkflowsConfiguration {
-    workflows: vec![proto],
-    ..Default::default()
-  };
-  let base_time = datetime!(2023-01-01 00:00 UTC);
-  let base_ms = base_time.unix_timestamp() * 1000;
-  let mut output = Vec::new();
-  for (index, (value, expected_actions)) in [
-    (None, &[][..]),
-    (Some("disabled"), &[][..]),
-    (Some("enabled"), &["metric:enabled:1"][..]),
-    (Some("disabled"), &[][..]),
-    (Some("enabled"), &["metric:enabled:1"][..]),
-    (None, &[][..]),
-  ]
-  .into_iter()
-  .enumerate()
-  {
-    let offset_ms = i64::try_from(index).unwrap() * 100;
-    let now = base_time + offset_ms.milliseconds();
-    let actions = if index == 0 {
-      browser_fixture_metric_actions(
-        &workflow.process_log(
-          TestLog::new("ready")
-            .with_occurred_at(now)
-            .with_now(now)
-            .with_session("conformance"),
-        ),
-      )
-    } else {
-      let previous = output
-        .last()
-        .and_then(|event: &Value| event["stateChange"]["value"].as_str());
-      let change = value.map_or_else(
-        || {
-          StateChange::removed(
-            Scope::FeatureFlagExposure,
-            "plan",
-            string_value(previous.expect("removal follows a prior value")),
-            now,
-          )
-        },
-        |next| {
-          previous.map_or_else(
-            || StateChange::inserted(Scope::FeatureFlagExposure, "plan", string_value(next), now),
-            |old| {
-              StateChange::updated(
-                Scope::FeatureFlagExposure,
-                "plan",
-                string_value(old),
-                string_value(next),
-                now,
-              )
-            },
-          )
-        },
-      );
-      browser_fixture_metric_actions(&workflow.process_state_change(&change))
-    };
-    assert_eq!(actions, expected_actions);
-    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
-      .map(|run| workflow.traversals_state_list(run))
-      .collect();
-    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
-      .runs()
-      .iter()
-      .map(|run| {
-        run
-          .traversals
-          .iter()
-          .map(|traversal| {
-            traversal
-              .extractions
-              .fields
-              .iter()
-              .map(|(k, v)| (k.clone(), v.clone()))
-              .collect()
-          })
-          .collect()
-      })
-      .collect();
-    output.push(json!({
-      "message": if index == 0 { "ready" } else { "state-change" },
-      "stateChange": if index == 0 { Value::Null } else { json!({
-        "scope": StateScope::FEATURE_FLAG.value(),
-        "key": "plan",
-        "value": value,
-      }) },
-      "nowMs": base_ms + offset_ms,
-      "occurredAtMs": base_ms + offset_ms,
-      "actions": actions,
-      "runs": runs,
-      "savedFields": saved_fields,
-    }));
-  }
-  let fixture = json!({
-    "id": "native-state-change",
-    "source": "bd-workflows/src/workflow_test.rs::export_browser_state_change_workflow_fixture",
-    "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
-    "events": output,
-  });
-  maybe_write_browser_fixture("BROWSER_STATE_CHANGE_FIXTURE_OUT", &fixture);
+  run_case(
+    proto,
+    [
+      log("ready", 0).session("conformance"),
+      log("state-change", 100).flag("plan", Some("disabled")),
+      log("state-change", 200)
+        .flag("plan", Some("enabled"))
+        .expect(&["metric:enabled:1"]),
+      log("state-change", 300).flag("plan", Some("disabled")),
+      log("state-change", 400)
+        .flag("plan", Some("enabled"))
+        .expect(&["metric:enabled:1"]),
+      log("state-change", 500).flag("plan", None),
+    ],
+  );
 }
 
 #[test]
-fn export_browser_generated_log_workflow_fixture() {
+fn generated_log_workflow() {
   let c = state("C");
   let b = state("B").declare_transition_with_all(
     &c,
@@ -1328,83 +899,26 @@ fn export_browser_generated_log_workflow_fixture() {
     ],
   );
   let proto = WorkflowBuilder::new("native-generated-log", &[&a, &b, &c]).build();
-  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
-  let mut workflow = AnnotatedWorkflow::new(config);
-  let wire = workflow_proto::WorkflowsConfiguration {
-    workflows: vec![proto],
-    ..Default::default()
-  };
-  let base_time = datetime!(2023-01-01 00:00 UTC);
-  let base_ms = base_time.unix_timestamp() * 1000;
-  let mut output = Vec::new();
-  for (index, (message, amount, expected)) in
-    [("start", "10", 0), ("finish", "7", 1), ("finish", "7", 0)]
-      .into_iter()
-      .enumerate()
-  {
-    let offset_ms = i64::try_from(index).unwrap() * 3;
-    let now = base_time + offset_ms.milliseconds();
-    let result = workflow.process_log(
-      TestLog::new(message)
-        .with_tags(labels! { "amount" => amount })
-        .with_occurred_at(now)
-        .with_now(now),
-    );
-    let actions = browser_fixture_metric_actions(&result);
-    assert_eq!(actions, [] as [String; 0]);
-    let generated_logs = browser_fixture_generated_logs(&result);
-    assert_eq!(generated_logs.len(), expected);
-    if index == 1 {
-      assert_eq!(generated_logs[0]["fields"]["duration"], "3");
-      assert_eq!(generated_logs[0]["fields"]["saved"], "10");
-      assert_eq!(generated_logs[0]["fields"]["current"], "7");
-      assert!(generated_logs[0]["fields"]["missing"].is_null());
-    }
-    let runs: Vec<Vec<String>> = (0 .. workflow.runs().len())
-      .map(|run| workflow.traversals_state_list(run))
-      .collect();
-    let saved_fields: Vec<Vec<BTreeMap<String, String>>> = workflow
-      .runs()
-      .iter()
-      .map(|run| {
-        run
-          .traversals
-          .iter()
-          .map(|traversal| {
-            traversal
-              .extractions
-              .fields
-              .iter()
-              .map(|(k, v)| (k.clone(), v.clone()))
-              .collect()
-          })
-          .collect()
-      })
-      .collect();
-    output.push(json!({
-      "message": message,
-      "fields": {"amount": amount},
-      "nowMs": base_ms + offset_ms,
-      "occurredAtMs": base_ms + offset_ms,
-      "actions": actions,
-      "generatedLogs": generated_logs,
-      "runs": runs,
-      "savedFields": saved_fields,
-    }));
-  }
-  maybe_write_browser_fixture(
-    "BROWSER_GENERATED_LOG_FIXTURE_OUT",
-    &json!({
-      "id": "native-generated-log",
-      "source": "bd-workflows/src/workflow_test.rs::export_browser_generated_log_workflow_fixture",
-      "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
-      "events": output,
-    }),
+  let steps = run_case(
+    proto,
+    [
+      log("start", 0).field("amount", "10"),
+      log("finish", 3).field("amount", "7"),
+      log("finish", 6).field("amount", "7"),
+    ],
   );
+  assert_eq!(steps[0].generated_logs, [] as [Value; 0]);
+  assert_eq!(steps[1].generated_logs.len(), 1);
+  assert_eq!(steps[2].generated_logs, [] as [Value; 0]);
+  let fields = &steps[1].generated_logs[0]["fields"];
+  assert_eq!(fields["duration"], "3");
+  assert_eq!(fields["saved"], "10");
+  assert_eq!(fields["current"], "7");
+  assert!(fields["missing"].is_null());
 }
 
 #[test]
-fn export_browser_generated_log_chain_workflow_fixture() {
+fn generated_log_chain_workflow() {
   let d = state("D");
   let c = state("C").declare_transition_with_actions(
     &d,
@@ -1432,93 +946,24 @@ fn export_browser_generated_log_chain_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-generated-chain", &[&a, &b, &c, &d]).build();
-  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
-  let mut workflow = AnnotatedWorkflow::new(config);
-  let wire = workflow_proto::WorkflowsConfiguration {
-    workflows: vec![proto],
-    ..Default::default()
-  };
-  let base_time = datetime!(2023-01-01 00:00 UTC);
-  let base_ms = base_time.unix_timestamp() * 1000;
-
-  let result = workflow.process_log(
-    TestLog::new("trigger")
-      .with_occurred_at(base_time)
-      .with_now(base_time),
+  let steps = run_case(
+    proto,
+    [
+      log("trigger", 0),
+      log("derived", 1).injected("derived-id"),
+      log("derived-again", 2)
+        .injected("second-id")
+        .expect(&["metric:chained:1"]),
+      log("derived-again", 3),
+    ],
   );
-  assert_eq!(browser_fixture_metric_actions(&result), [] as [String; 0]);
-  let generated_logs = browser_fixture_generated_logs(&result);
-  assert_eq!(generated_logs.len(), 1);
-  let mut injected = result.logs_to_inject.into_values().next().unwrap();
-  injected.occurred_at = base_time + 1.milliseconds();
-  injected.session_id = "foo".into();
-  let first_runs = workflow
-    .runs()
-    .iter()
-    .enumerate()
-    .map(|(index, _)| workflow.traversals_state_list(index))
-    .collect::<Vec<_>>();
-
-  // The logger reinjects generated output with matching-only identity. Feed the exact native
-  // generated log back into the workflow rather than fabricating an ordinary public field.
-  let result = workflow.process_injected_log(&injected, base_time + 1.milliseconds());
-  let derived_actions = browser_fixture_metric_actions(&result);
-  assert_eq!(derived_actions, [] as [String; 0]);
-  let second_generated_logs = browser_fixture_generated_logs(&result);
-  assert_eq!(second_generated_logs.len(), 1);
-  let mut second_injected = result.logs_to_inject.into_values().next().unwrap();
-  second_injected.occurred_at = base_time + 2.milliseconds();
-  second_injected.session_id = "foo".into();
-  let second_runs = workflow
-    .runs()
-    .iter()
-    .enumerate()
-    .map(|(index, _)| workflow.traversals_state_list(index))
-    .collect::<Vec<_>>();
-
-  let result = workflow.process_injected_log(&second_injected, base_time + 2.milliseconds());
-  let chained_actions = browser_fixture_metric_actions(&result);
-  assert_eq!(chained_actions, ["metric:chained:1"]);
-  assert!(result.logs_to_inject.is_empty());
-  let third_runs = workflow
-    .runs()
-    .iter()
-    .enumerate()
-    .map(|(index, _)| workflow.traversals_state_list(index))
-    .collect::<Vec<_>>();
-
-  let result = workflow.process_log(
-    TestLog::new("derived-again")
-      .with_occurred_at(base_time + 3.milliseconds())
-      .with_now(base_time + 3.milliseconds()),
-  );
-  let ordinary_actions = browser_fixture_metric_actions(&result);
-  assert_eq!(ordinary_actions, [] as [String; 0]);
-  let fourth_runs = workflow
-    .runs()
-    .iter()
-    .enumerate()
-    .map(|(index, _)| workflow.traversals_state_list(index))
-    .collect::<Vec<_>>();
-
-  maybe_write_browser_fixture(
-    "BROWSER_GENERATED_CHAIN_FIXTURE_OUT",
-    &json!({
-      "id": "native-generated-chain",
-      "source": "bd-workflows/src/workflow_test.rs::export_browser_generated_log_chain_workflow_fixture",
-      "workflowBytesBase64": STANDARD.encode(wire.write_to_bytes().unwrap()),
-      "events": [
-        { "message": "trigger", "nowMs": base_ms, "actions": [], "generatedLogs": generated_logs, "runs": first_runs },
-        { "message": "derived", "generatedLogId": "derived-id", "nowMs": base_ms + 1, "actions": derived_actions, "generatedLogs": second_generated_logs, "runs": second_runs },
-        { "message": "derived-again", "generatedLogId": "second-id", "nowMs": base_ms + 2, "actions": chained_actions, "runs": third_runs },
-        { "message": "derived-again", "nowMs": base_ms + 3, "actions": ordinary_actions, "runs": fourth_runs },
-      ],
-    }),
-  );
+  assert_eq!(steps[0].generated_logs.len(), 1);
+  assert_eq!(steps[1].generated_logs.len(), 1);
+  assert_eq!(steps[2].generated_logs, [] as [Value; 0]);
 }
 
 #[test]
-fn export_browser_tracing_workflow_fixture() {
+fn tracing_workflow() {
   let c = state("C");
   let b = state("B").declare_transition(&c, rule!(message_equals("finish")));
   let a = state("A").declare_transition_with_actions(
@@ -1527,21 +972,19 @@ fn export_browser_tracing_workflow_fixture() {
     &[make_start_tracing_action()],
   );
   let proto = WorkflowBuilder::new("native-tracing", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_tracing_workflow_fixture",
-    &[
-      ("start", 0, 0, &["startTracing"]),
-      ("unrelated", 100, 100, &[]),
-      ("finish", 200, 200, &[]),
-      ("start", 300, 300, &["startTracing"]),
+    [
+      log("start", 0).expect(&["startTracing"]),
+      log("unrelated", 100),
+      log("finish", 200),
+      log("start", 300).expect(&["startTracing"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_TRACING_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_separate_clock_workflow_fixture() {
+fn separate_clock_workflow() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -1552,20 +995,19 @@ fn export_browser_separate_clock_workflow_fixture() {
     &[make_emit_counter_action("expired", metric_value(1), vec![])],
   );
   let proto = WorkflowBuilder::new("native-separate-clock", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_separate_clock_workflow_fixture",
-    &[
-      ("start", 10_000, 100, &[]),
-      ("noise", 10_999, 50_000, &[]),
-      ("noise", 11_000, 200, &["metric:expired:1"]),
+    [
+      log("start", 10_000).occurred(100),
+      log("noise", 10_999).occurred(50_000),
+      log("noise", 11_000)
+        .occurred(200)
+        .expect(&["metric:expired:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_SEPARATE_CLOCK_FIXTURE_OUT", &fixture);
 }
 
-#[test]
-fn export_browser_branch_loop_workflow_fixture() {
+fn branch_loop(id: &str) -> workflow_proto::Workflow {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -1588,60 +1030,34 @@ fn export_browser_branch_loop_workflow_fixture() {
       vec![],
     )],
   );
-  let proto = WorkflowBuilder::new("native-branch-loop", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
-    proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_branch_loop_workflow_fixture",
-    &[
-      ("start", 0, 0, &[]),
-      ("repeat", 100, 100, &["metric:repeated:1"]),
-      ("finish", 200, 200, &[]),
-      ("start", 300, 300, &[]),
-      ("finish", 400, 400, &["metric:finished:1"]),
-    ],
-  );
-  maybe_write_browser_fixture("BROWSER_BRANCH_LOOP_FIXTURE_OUT", &fixture);
+  WorkflowBuilder::new(id, &[&a, &b, &c]).build()
 }
 
 #[test]
-fn export_browser_long_branch_loop_workflow_fixture() {
-  let a = state("A");
-  let b = state("B");
-  let c = state("C");
-  let a = a.declare_transition(&b, rule!(message_equals("start")));
-  let b = b.declare_transition_with_actions(
-    &a,
-    rule!(message_equals("repeat")),
-    &[make_emit_counter_action(
-      "repeated",
-      metric_value(1),
-      vec![],
-    )],
-  );
-  let b = b.declare_transition_with_actions(
-    &c,
-    rule!(message_equals("finish")),
-    &[make_emit_counter_action(
-      "finished",
-      metric_value(1),
-      vec![],
-    )],
-  );
-  let proto = WorkflowBuilder::new("native-long-branch-loop", &[&a, &b, &c]).build();
-  let events = browser_lcg_events(&["start", "repeat", "finish", "noise"], &[], 128);
-  // The native engine supplies the per-event oracle; the checks below assert independent action
-  // invariants before the fixture is exported for browser checkpoint comparison.
-  let fixture = browser_workflow_fixture_with_roll(
+fn branch_loop_workflow() {
+  let proto = branch_loop("native-branch-loop");
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_long_branch_loop_workflow_fixture",
-    &events,
-    false,
+    [
+      log("start", 0),
+      log("repeat", 100).expect(&["metric:repeated:1"]),
+      log("finish", 200),
+      log("start", 300),
+      log("finish", 400).expect(&["metric:finished:1"]),
+    ],
   );
-  let output = fixture["events"].as_array().unwrap();
+}
+
+#[test]
+fn long_branch_loop_workflow() {
+  let proto = branch_loop("native-long-branch-loop");
+  let events = generated_steps(&["start", "repeat", "finish", "noise"], &[], 128);
+  // Check invariants across the generated sequence independently of the exported actions.
+  let output = run_case(proto, events);
   let mut seen = BTreeSet::new();
   for event in output {
-    let message = event["message"].as_str().unwrap();
-    let actions = event["actions"].as_array().unwrap();
+    let message = event.message.as_str();
+    let actions = event.actions;
     assert!(actions.len() <= 1);
     for action in actions {
       let expected = match message {
@@ -1649,7 +1065,7 @@ fn export_browser_long_branch_loop_workflow_fixture() {
         "finish" => "metric:finished:1",
         _ => panic!("unexpected action for {message}"),
       };
-      assert_eq!(action.as_str(), Some(expected));
+      assert_eq!(action, expected);
       seen.insert(expected);
     }
   }
@@ -1657,11 +1073,10 @@ fn export_browser_long_branch_loop_workflow_fixture() {
     seen,
     BTreeSet::from(["metric:repeated:1", "metric:finished:1"])
   );
-  maybe_write_browser_fixture("BROWSER_LONG_BRANCH_LOOP_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_exclusive_reset_workflow_fixture() {
+fn exclusive_reset_workflow() {
   let a = state("A");
   let b = state("B");
   let c = state("C");
@@ -1680,20 +1095,18 @@ fn export_browser_exclusive_reset_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-exclusive-reset", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_exclusive_reset_workflow_fixture",
-    &[
-      ("start", 0, 0, &["metric:started:1"]),
-      ("start", 100, 100, &["metric:started:1"]),
-      ("finish", 200, 200, &["metric:finished:1"]),
+    [
+      log("start", 0).expect(&["metric:started:1"]),
+      log("start", 100).expect(&["metric:started:1"]),
+      log("finish", 200).expect(&["metric:finished:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_EXCLUSIVE_RESET_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_saved_run_signature_workflow_fixture() {
+fn saved_run_signature_workflow() {
   let mut a = state("A");
   let mut b = state("B");
   let mut c = state("C");
@@ -1716,26 +1129,24 @@ fn export_browser_saved_run_signature_workflow_fixture() {
   let proto = WorkflowBuilder::new("native-saved-signature", &[&a, &b, &c, &d])
     .with_parallel_execution(Some(3))
     .build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_saved_run_signature_workflow_fixture",
-    &[
-      ("start", 0, 0, &[], Some("u1")),
-      ("noop", 100, 100, &[], None),
-      ("finish", 200, 200, &[], None),
-      ("start", 300, 300, &[], Some("u2")),
-      ("noop", 400, 400, &[], None),
-      ("finish", 500, 500, &[], None),
-      ("start", 600, 600, &[], Some("u3")),
-      ("start", 700, 700, &[], Some("u1")),
-      ("done", 800, 800, &["metric:completed:1"], None),
+    [
+      log("start", 0).field("user", "u1"),
+      log("noop", 100),
+      log("finish", 200),
+      log("start", 300).field("user", "u2"),
+      log("noop", 400),
+      log("finish", 500),
+      log("start", 600).field("user", "u3"),
+      log("start", 700).field("user", "u1"),
+      log("done", 800).expect(&["metric:completed:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_SAVED_SIGNATURE_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_saved_value_match_workflow_fixture() {
+fn saved_value_match_workflow() {
   use bd_proto::protos::log_matcher::log_matcher::LogMatcher;
   use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
     BaseLogMatcher,
@@ -1782,20 +1193,18 @@ fn export_browser_saved_value_match_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-saved-value-match", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_saved_value_match_workflow_fixture",
-    &[
-      ("uid=u123", 0, 0, &[]),
-      ("u999", 100, 100, &[]),
-      ("u123", 200, 200, &["metric:saved_hit:1"]),
+    [
+      log("uid=u123", 0),
+      log("u999", 100),
+      log("u123", 200).expect(&["metric:saved_hit:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_SAVED_VALUE_MATCH_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_saved_int_match_workflow_fixture() {
+fn saved_int_match_workflow() {
   let saved_matcher = LogMatcher {
     matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
       match_type: Some(base_log_matcher::Match_type::TagMatch(
@@ -1831,25 +1240,29 @@ fn export_browser_saved_int_match_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-saved-int-match", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_saved_int_match_workflow_fixture",
-    &[
-      ("start", 0, 0, &[], Some("7")),
-      ("check", 100, 100, &["metric:saved-int-hit:1"], Some("7.9")),
-      ("start", 200, 200, &[], Some("7.9")),
-      ("check", 300, 300, &[], Some("7")),
-      ("start", 400, 400, &[], Some("13")),
-      ("check", 500, 500, &["metric:saved-int-hit:1"], Some("13.0")),
-      ("start", 600, 600, &[], Some("0")),
-      ("check", 700, 700, &["metric:saved-int-hit:1"], Some("NaN")),
+    [
+      log("start", 0).field("user", "7"),
+      log("check", 100)
+        .field("user", "7.9")
+        .expect(&["metric:saved-int-hit:1"]),
+      log("start", 200).field("user", "7.9"),
+      log("check", 300).field("user", "7"),
+      log("start", 400).field("user", "13"),
+      log("check", 500)
+        .field("user", "13.0")
+        .expect(&["metric:saved-int-hit:1"]),
+      log("start", 600).field("user", "0"),
+      log("check", 700)
+        .field("user", "NaN")
+        .expect(&["metric:saved-int-hit:1"]),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_SAVED_INT_FIXTURE_OUT", &fixture);
 }
 
 #[test]
-fn export_browser_saved_double_match_workflow_fixture() {
+fn saved_double_match_workflow() {
   let saved_matcher = LogMatcher {
     matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
       match_type: Some(base_log_matcher::Match_type::TagMatch(
@@ -1887,35 +1300,25 @@ fn export_browser_saved_double_match_workflow_fixture() {
     )],
   );
   let proto = WorkflowBuilder::new("native-saved-double-match", &[&a, &b, &c]).build();
-  let fixture = browser_workflow_fixture_with_user(
+  run_case(
     proto,
-    "bd-workflows/src/workflow_test.rs::export_browser_saved_double_match_workflow_fixture",
-    &[
-      ("start", 0, 0, &[], Some("13")),
-      (
-        "check",
-        100,
-        100,
-        &["metric:saved-double-hit:1"],
-        Some("13.0"),
-      ),
-      ("start", 200, 200, &[], Some("bad")),
-      ("check", 300, 300, &[], Some("13")),
-      ("start", 400, 400, &[], Some("NaN")),
-      (
-        "check",
-        500,
-        500,
-        &["metric:saved-double-hit:1"],
-        Some("NaN"),
-      ),
-      ("start", 600, 600, &[], Some("+Inf")),
-      ("check", 700, 700, &[], Some("Inf")),
-      ("start", 800, 800, &[], Some("1.5")),
-      ("check", 900, 900, &[], Some("1.5000000000000002")),
+    [
+      log("start", 0).field("user", "13"),
+      log("check", 100)
+        .field("user", "13.0")
+        .expect(&["metric:saved-double-hit:1"]),
+      log("start", 200).field("user", "bad"),
+      log("check", 300).field("user", "13"),
+      log("start", 400).field("user", "NaN"),
+      log("check", 500)
+        .field("user", "NaN")
+        .expect(&["metric:saved-double-hit:1"]),
+      log("start", 600).field("user", "+Inf"),
+      log("check", 700).field("user", "Inf"),
+      log("start", 800).field("user", "1.5"),
+      log("check", 900).field("user", "1.5000000000000002"),
     ],
   );
-  maybe_write_browser_fixture("BROWSER_SAVED_DOUBLE_FIXTURE_OUT", &fixture);
 }
 
 #[test]
@@ -3419,32 +2822,6 @@ fn metric_multi_tag_with_invalid_regex_is_rejected() {
 }
 
 #[test]
-fn zero_state_timeout_fires_on_next_log() {
-  let mut a = state("A");
-  let b = state("B");
-  let c = state("C");
-  a = a.declare_transition(&b, rule!(message_equals("enter")));
-  let b = b.with_timeout(
-    &c,
-    0.milliseconds(),
-    &[make_emit_counter_action(
-      "immediate",
-      metric_value(1),
-      vec![],
-    )],
-  );
-  let config = WorkflowBuilder::new("zero-timeout", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
-
-  workflow.process_log(TestLog::new("enter"));
-  assert_active_runs!(workflow; "B");
-  let result = workflow.process_log(TestLog::new("next"));
-  assert_eq!(result.stats.processed_timeout, true);
-  assert_eq!(result.triggered_actions.len(), 1);
-  assert_active_runs!(workflow; "A");
-}
-
-#[test]
 fn timeout_not_start() {
   let mut a = state("A");
   let mut b = state("B");
@@ -4630,23 +4007,25 @@ fn tracing_starts_once_per_run_and_ends_on_completion() {
   );
   mid = mid.declare_transition_with_actions(&done, rule!(message_equals("stop")), &[]);
 
-  let config = WorkflowBuilder::new("tracing-lifecycle", &[&start, &mid, &done]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
-
-  let start_result = workflow.process_log(TestLog::new("start"));
-  assert_eq!(1, start_result.stats.tracing_starts);
-  assert_eq!(0, start_result.stats.tracing_ends);
-  assert!(workflow.runs().iter().any(Run::tracing_active));
-
-  let tick_result = workflow.process_log(TestLog::new("tick"));
-  assert_eq!(0, tick_result.stats.tracing_starts);
-  assert_eq!(0, tick_result.stats.tracing_ends);
-  assert!(workflow.runs().iter().any(Run::tracing_active));
-
-  let stop_result = workflow.process_log(TestLog::new("stop"));
-  assert_eq!(0, stop_result.stats.tracing_starts);
-  assert_eq!(1, stop_result.stats.tracing_ends);
-  assert!(!workflow.runs().iter().any(Run::tracing_active));
+  let proto = WorkflowBuilder::new("tracing-lifecycle", &[&start, &mid, &done]).build();
+  let steps = run_case(
+    proto,
+    [
+      log("start", 0).expect(&["startTracing"]),
+      // The rule fires again, but the run is already tracing.
+      log("tick", 100).expect(&["startTracing"]),
+      log("stop", 200),
+    ],
+  );
+  for (step, (starts, ends, active)) in
+    steps
+      .iter()
+      .zip([(1, 0, true), (0, 0, true), (0, 1, false)])
+  {
+    assert_eq!(step.stats.tracing_starts, starts);
+    assert_eq!(step.stats.tracing_ends, ends);
+    assert_eq!(step.tracing_active, active);
+  }
 }
 
 #[test]

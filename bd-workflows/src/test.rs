@@ -30,6 +30,7 @@ impl MakeConfig for WorkflowBuilder {
   }
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct TestLog {
   pub message: String,
   pub log_level: LogLevel,

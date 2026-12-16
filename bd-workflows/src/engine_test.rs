@@ -15,6 +15,7 @@ use super::engine_test_helpers::{
 use crate::actions_flush_buffers::StreamingBuffersAction;
 use crate::config::{Action, Config, FlushBufferId, WorkflowDebugMode, WorkflowsConfiguration};
 use crate::engine::{ProcessLocalPendingFlushState, WorkflowsEngineConfig, WorkflowsEngineResult};
+use crate::fixture::{encode, export_engine};
 use crate::test::{MakeConfig, TestLog};
 use crate::workflow::{
   CommandArtifactMetadata,
@@ -28,7 +29,6 @@ use crate::workflow::{
 };
 use crate::{engine_assert_active_run_traversals, engine_assert_active_runs};
 use assert_matches::assert_matches;
-use base64::Engine as _;
 use bd_api::TriggerUploadStreaming;
 use bd_api::upload::IntentDecision;
 use bd_client_stats_store::Collector;
@@ -113,6 +113,7 @@ use bd_time::TimeDurationExt;
 use bd_workflow_stats::workflow::WorkflowDebugTransitionType;
 use itertools::Itertools;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -124,11 +125,7 @@ use time::ext::NumericalDuration;
 use time::macros::datetime;
 
 #[tokio::test]
-async fn export_browser_configuration_replacement_fixture() {
-  use bd_proto::protos::workflow::workflow as workflow_proto;
-  use protobuf::Message as _;
-  use serde_json::json;
-
+async fn configuration_replacement_conformance() {
   let terminal = state("end");
   let waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("finish")));
   let initial = state("start").declare_transition(&waiting, rule!(message_equals("hit"); times 2));
@@ -139,16 +136,6 @@ async fn export_browser_configuration_replacement_fixture() {
   let changed_proto = WorkflowBuilder::new("replacement", &[&changed, &waiting, &terminal]).build();
   let original_config = Config::new(original_proto.clone(), WorkflowDebugMode::None).unwrap();
   let changed_config = Config::new(changed_proto.clone(), WorkflowDebugMode::None).unwrap();
-  let encode = |proto| {
-    base64::engine::general_purpose::STANDARD.encode(
-      workflow_proto::WorkflowsConfiguration {
-        workflows: vec![proto],
-        ..Default::default()
-      }
-      .write_to_bytes()
-      .unwrap(),
-    )
-  };
   let setup = Setup::new();
   let mut engine = setup
     .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
@@ -231,27 +218,20 @@ async fn export_browser_configuration_replacement_fixture() {
   ));
   record!("config:original", Vec::<Vec<serde_json::Value>>::new());
 
-  if let Ok(path) = std::env::var("BROWSER_CONFIG_REPLACEMENT_FIXTURE_OUT") {
-    std::fs::write(
-      path,
-      serde_json::to_vec_pretty(&json!({
-        "source": "bd-workflows/src/engine_test.rs::export_browser_configuration_replacement_fixture",
-        "originalWorkflowBytesBase64": encode(original_proto),
-        "changedWorkflowBytesBase64": encode(changed_proto),
-        "steps": steps,
-      }))
-      .unwrap(),
-    )
-    .unwrap();
-  }
+  export_engine(
+    "native-config-replacement",
+    "config-replacement",
+    json!({
+      "originalWorkflowBytesBase64": encode(vec![original_proto]),
+      "changedWorkflowBytesBase64": encode(vec![changed_proto]),
+      "steps": steps,
+    }),
+  )
+  .await;
 }
 
 #[tokio::test]
-async fn export_browser_sibling_configuration_replacement_fixture() {
-  use bd_proto::protos::workflow::workflow as workflow_proto;
-  use protobuf::Message as _;
-  use serde_json::json;
-
+async fn sibling_configuration_replacement_conformance() {
   let terminal = state("end");
   let a_waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("a-end")));
   let a_start =
@@ -264,16 +244,6 @@ async fn export_browser_sibling_configuration_replacement_fixture() {
   let original_a = WorkflowBuilder::new("a", &[&a_start, &a_waiting, &terminal]).build();
   let changed_a = WorkflowBuilder::new("a", &[&a_changed, &a_waiting, &terminal]).build();
   let sibling = WorkflowBuilder::new("b", &[&b_start, &b_waiting, &terminal]).build();
-  let encode = |workflows| {
-    base64::engine::general_purpose::STANDARD.encode(
-      workflow_proto::WorkflowsConfiguration {
-        workflows,
-        ..Default::default()
-      }
-      .write_to_bytes()
-      .unwrap(),
-    )
-  };
   let setup = Setup::new();
   let mut engine = setup
     .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
@@ -352,19 +322,16 @@ async fn export_browser_sibling_configuration_replacement_fixture() {
     .unwrap();
   assert_eq!(changed_a_runs["runs"], json!([]));
   assert_eq!(sibling_runs["runs"][1][0]["counts"], json!([1]));
-  if let Ok(path) = std::env::var("BROWSER_SIBLING_REPLACEMENT_FIXTURE_OUT") {
-    std::fs::write(
-      path,
-      serde_json::to_vec_pretty(&json!({
-        "source": "bd-workflows/src/engine_test.rs::export_browser_sibling_configuration_replacement_fixture",
-        "originalWorkflowBytesBase64": encode(vec![original_a, sibling.clone()]),
-        "changedWorkflowBytesBase64": encode(vec![changed_a, sibling]),
-        "steps": steps,
-      }))
-      .unwrap(),
-    )
-    .unwrap();
-  }
+  export_engine(
+    "native-sibling-replacement",
+    "sibling-replacement",
+    json!({
+      "originalWorkflowBytesBase64": encode(vec![original_a, sibling.clone()]),
+      "changedWorkflowBytesBase64": encode(vec![changed_a, sibling]),
+      "steps": steps,
+    }),
+  )
+  .await;
 }
 
 pub(super) fn workflow_command_rule() -> Rule {
@@ -394,11 +361,7 @@ pub(super) fn workflow_command_rule() -> Rule {
 }
 
 #[tokio::test]
-async fn export_browser_command_chain_fixture() {
-  use bd_proto::protos::workflow::workflow as workflow_proto;
-  use protobuf::Message as _;
-  use serde_json::json;
-
+async fn command_chain_conformance() {
   let terminal = state("terminal");
   let after_command = state("after_command").declare_transition_with_actions(
     &terminal,
@@ -461,110 +424,84 @@ async fn export_browser_command_chain_fixture() {
   }
   let mut steps = Vec::new();
 
-  engine.process_log(timed_command_log("begin", start_time));
-  steps.push(json!({"kind":"log", "message":"begin", "offsetMs":0, "runs":runs!(), "actions":[]}));
-  let request = engine
-    .process_log(timed_command_log("execute", start_time + 1.milliseconds()))
-    .workflow_commands_to_start
-    .pop()
-    .unwrap();
-  steps.push(json!({"kind":"log", "message":"execute", "offsetMs":1, "runs":runs!(), "actions":["runCommand"]}));
-  engine.process_log(timed_command_log(
-    "follow_up",
-    start_time + 2.milliseconds(),
-  ));
-  steps
-    .push(json!({"kind":"log", "message":"follow_up", "offsetMs":2, "runs":runs!(), "actions":[]}));
-
-  let outcome = engine
-    .complete_workflow_command(
-      &request.completion_token(),
-      WorkflowCommandOutcome::Succeeded {
-        message: Some("accepted".to_string()),
-        fields: LogFields::default(),
+  let mut pending = None;
+  for (kind, message, offset_ms, actions) in [
+    ("log", "begin", 0, &[][..]),
+    ("log", "execute", 1, &["runCommand"][..]),
+    ("log", "follow_up", 2, &[]),
+    ("completion", "accepted", 3, &["metric:completed:1"]),
+    ("log", "follow_up", 4, &["metric:follow_up:1"]),
+    ("log", "begin", 5, &[]),
+    ("log", "execute", 6, &[]),
+    ("log", "execute", 60_002, &["runCommand"]),
+    ("cancelled", "Command canceled", 60_003, &[]),
+    ("log", "execute", 60_004, &[]),
+  ] {
+    let now = start_time + offset_ms.milliseconds();
+    match kind {
+      "log" => {
+        let result = engine.process_log(timed_command_log(message, now));
+        let mut commands = result.workflow_commands_to_start;
+        if actions == ["runCommand"] {
+          assert!(pending.is_none());
+          pending = Some(commands.pop().unwrap().completion_token());
+        }
+        assert_eq!(commands, [] as [WorkflowCommandRequest; 0]);
+        if actions == ["metric:follow_up:1"] {
+          setup
+            .collector
+            .assert_workflow_counter_eq(1, "follow_up", labels! {});
+        }
       },
-      start_time + 3.milliseconds(),
-    )
-    .unwrap();
-  engine.engine.process_event(
-    WorkflowEvent::CommandCompletion {
-      log: &outcome.log,
-      token: &outcome.token,
-    },
-    &TinySet::default(),
-    &bd_state::InMemoryStateReader::default(),
-    start_time + 3.milliseconds(),
-  );
-  setup
-    .collector
-    .assert_workflow_counter_eq(1, "completed", labels! {});
-  steps.push(json!({"kind":"completion", "message":"accepted", "offsetMs":3, "runs":runs!(), "actions":["metric:completed:1"]}));
-  engine.process_log(timed_command_log(
-    "follow_up",
-    start_time + 4.milliseconds(),
-  ));
-  setup
-    .collector
-    .assert_workflow_counter_eq(1, "follow_up", labels! {});
-  steps.push(json!({"kind":"log", "message":"follow_up", "offsetMs":4, "runs":runs!(), "actions":["metric:follow_up:1"]}));
-
-  engine.process_log(timed_command_log("begin", start_time + 5.milliseconds()));
-  steps.push(json!({"kind":"log", "message":"begin", "offsetMs":5, "runs":runs!(), "actions":[]}));
-  let blocked = engine.process_log(timed_command_log("execute", start_time + 6.milliseconds()));
-  assert_eq!(
-    blocked.workflow_commands_to_start,
-    [] as [WorkflowCommandRequest; 0]
-  );
-  steps
-    .push(json!({"kind":"log", "message":"execute", "offsetMs":6, "runs":runs!(), "actions":[]}));
-  let next_request = engine
-    .process_log(timed_command_log(
-      "execute",
-      start_time + 60.seconds() + 2.milliseconds(),
-    ))
-    .workflow_commands_to_start
-    .pop()
-    .unwrap();
-  steps.push(json!({"kind":"log", "message":"execute", "offsetMs":60002, "runs":runs!(), "actions":["runCommand"]}));
-  engine
-    .complete_workflow_command(
-      &next_request.completion_token(),
-      WorkflowCommandOutcome::Cancelled {
-        reason: CommandCancellationReason::SessionChanged,
+      "completion" => {
+        let outcome = engine
+          .complete_workflow_command(
+            &pending.take().unwrap(),
+            WorkflowCommandOutcome::Succeeded {
+              message: Some(message.to_owned()),
+              fields: LogFields::default(),
+            },
+            now,
+          )
+          .unwrap();
+        engine.engine.process_event(
+          WorkflowEvent::CommandCompletion {
+            log: &outcome.log,
+            token: &outcome.token,
+          },
+          &TinySet::default(),
+          &bd_state::InMemoryStateReader::default(),
+          now,
+        );
+        setup
+          .collector
+          .assert_workflow_counter_eq(1, "completed", labels! {});
       },
-      start_time + 60.seconds() + 3.milliseconds(),
-    )
-    .unwrap();
-  steps.push(json!({"kind":"cancelled", "message":"Command canceled", "offsetMs":60003, "runs":runs!(), "actions":[]}));
-  let blocked = engine.process_log(timed_command_log(
-    "execute",
-    start_time + 60.seconds() + 4.milliseconds(),
-  ));
-  assert_eq!(
-    blocked.workflow_commands_to_start,
-    [] as [WorkflowCommandRequest; 0]
-  );
-  steps.push(
-    json!({"kind":"log", "message":"execute", "offsetMs":60004, "runs":runs!(), "actions":[]}),
-  );
-
-  if let Ok(path) = std::env::var("BROWSER_COMMAND_CHAIN_FIXTURE_OUT") {
-    let wire = workflow_proto::WorkflowsConfiguration {
-      workflows: vec![proto],
-      ..Default::default()
-    };
-    std::fs::write(
-      path,
-      serde_json::to_vec_pretty(&json!({
-        "source": "bd-workflows/src/engine_test.rs::export_browser_command_chain_fixture",
-        "workflowBytesBase64": base64::engine::general_purpose::STANDARD.encode(wire.write_to_bytes().unwrap()),
-        "startTimeMs": start_time.unix_timestamp() * 1000,
-        "steps": steps,
-      }))
-      .unwrap(),
-    )
-    .unwrap();
+      "cancelled" => {
+        engine
+          .complete_workflow_command(
+            &pending.take().unwrap(),
+            WorkflowCommandOutcome::Cancelled {
+              reason: CommandCancellationReason::SessionChanged,
+            },
+            now,
+          )
+          .unwrap();
+      },
+      _ => panic!("unknown command step"),
+    }
+    steps.push(json!({"kind":kind,"message":message, "offsetMs":offset_ms, "runs":runs!(), "actions":actions}));
   }
+  export_engine(
+    "native-command-chain",
+    "command-chain",
+    json!({
+      "workflowBytesBase64": encode(vec![proto]),
+      "startTimeMs": start_time.unix_timestamp() * 1000,
+      "steps": steps,
+    }),
+  )
+  .await;
 }
 
 #[test]
@@ -4790,11 +4727,7 @@ async fn test_exclusive_workflow_potential_fork() {
 }
 
 #[tokio::test]
-async fn export_browser_histogram_fixture() {
-  use bd_proto::protos::workflow::workflow as workflow_proto;
-  use protobuf::Message as _;
-  use serde_json::json;
-
+async fn histogram_conformance() {
   let terminal = state("terminal");
   let start = state("start").declare_transition_with_actions(
     &terminal,
@@ -4812,33 +4745,31 @@ async fn export_browser_histogram_fixture() {
       vec![Config::new(proto.clone(), WorkflowDebugMode::None).unwrap()],
     ))
     .await;
-  engine.process_log(TestLog::new("ignore"));
-  engine.process_log(TestLog::new("sample").with_tags(labels! { "duration_ms" => "2.5" }));
+  let mut steps = Vec::new();
+  for (log, actions) in [
+    (TestLog::new("ignore"), &[][..]),
+    (
+      TestLog::new("sample").with_tags(labels! { "duration_ms" => "2.5" }),
+      &["histogram:sample_duration_ms:2.5"][..],
+    ),
+  ] {
+    steps.push(json!({"message":log.message, "fields":log.tags, "actions":actions}));
+    engine.process_log(log);
+  }
   setup.collector.assert_workflow_histogram_observed(
     2.5,
     "sample_duration_ms",
     labels! { "source" => "web" },
   );
-
-  if let Ok(path) = std::env::var("BROWSER_HISTOGRAM_FIXTURE_OUT") {
-    let wire = workflow_proto::WorkflowsConfiguration {
-      workflows: vec![proto],
-      ..Default::default()
-    };
-    std::fs::write(
-      path,
-      serde_json::to_vec_pretty(&json!({
-        "source": "bd-workflows/src/engine_test.rs::export_browser_histogram_fixture",
-        "workflowBytesBase64": base64::engine::general_purpose::STANDARD.encode(wire.write_to_bytes().unwrap()),
-        "steps": [
-          {"message":"ignore", "fields":{}, "actions":[]},
-          {"message":"sample", "fields":{"duration_ms":"2.5"}, "actions":["histogram:sample_duration_ms:2.5"]},
-        ],
-      }))
-      .unwrap(),
-    )
-    .unwrap();
-  }
+  export_engine(
+    "native-histogram",
+    "histogram",
+    json!({
+      "workflowBytesBase64": encode(vec![proto]),
+      "steps": steps,
+    }),
+  )
+  .await;
 }
 
 fn sankey_workflow_proto() -> bd_proto::protos::workflow::workflow::Workflow {
@@ -4882,81 +4813,6 @@ fn sankey_workflow_proto() -> bd_proto::protos::workflow::workflow::Workflow {
 
 fn sankey_workflow() -> crate::config::Config {
   Config::new(sankey_workflow_proto(), WorkflowDebugMode::None).unwrap()
-}
-
-#[tokio::test]
-async fn export_browser_sankey_fixture() {
-  use bd_proto::protos::workflow::workflow as workflow_proto;
-  use protobuf::Message as _;
-  use serde_json::json;
-
-  let proto = sankey_workflow_proto();
-  let setup = Setup::new();
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![Config::new(proto.clone(), WorkflowDebugMode::None).unwrap()],
-    ))
-    .await;
-  engine
-    .hooks
-    .lock()
-    .awaiting_sankey_upload_intent_decisions
-    .push(Some(IntentDecision::UploadImmediately));
-  let steps = [
-    ("foo", None),
-    ("bar_loop", None),
-    ("bar_loop", None),
-    ("bar_loop", None),
-    (
-      "bar",
-      Some(("field_to_extract_key", "field_to_extract_value")),
-    ),
-    ("dar", Some(("field_to_extract_from", "extracted_value"))),
-  ];
-  for (message, tag) in steps {
-    let log = match tag {
-      Some((key, value)) => TestLog::new(message).with_tags(labels! { key => value }),
-      None => TestLog::new(message),
-    };
-    engine.process_log(log);
-  }
-  1.milliseconds().sleep().await;
-  let upload = engine.hooks.lock().sankey_uploads[0].clone();
-  let nodes: Vec<_> = upload
-    .nodes
-    .iter()
-    .map(|node| node.extracted_value.clone())
-    .collect();
-  assert_eq!(upload.id, "sankey");
-  assert_eq!(
-    nodes,
-    ["first_extracted", "loop", "loop", "field_to_extract_value"]
-  );
-
-  if let Ok(path) = std::env::var("BROWSER_SANKEY_FIXTURE_OUT") {
-    let wire = workflow_proto::WorkflowsConfiguration {
-      workflows: vec![proto],
-      ..Default::default()
-    };
-    std::fs::write(
-      path,
-      serde_json::to_vec_pretty(&json!({
-        "source": "bd-workflows/src/engine_test.rs::export_browser_sankey_fixture",
-        "workflowBytesBase64": base64::engine::general_purpose::STANDARD.encode(wire.write_to_bytes().unwrap()),
-        "steps": [
-          {"message":"foo", "fields":{}},
-          {"message":"bar_loop", "fields":{}},
-          {"message":"bar_loop", "fields":{}},
-          {"message":"bar_loop", "fields":{}},
-          {"message":"bar", "fields":{"field_to_extract_key":"field_to_extract_value"}},
-          {"message":"dar", "fields":{"field_to_extract_from":"extracted_value"}},
-        ],
-        "sankey": {"id":upload.id, "pathId":upload.path_id, "nodes":nodes},
-      }))
-      .unwrap(),
-    )
-    .unwrap();
-  }
 }
 
 #[allow(clippy::many_single_char_names)]
@@ -5180,7 +5036,8 @@ async fn generate_log_action() {
 async fn sankey_action() {
   let setup = Setup::new();
 
-  let workflow = sankey_workflow();
+  let proto = sankey_workflow_proto();
+  let workflow = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
   let mut engine = setup
     .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
       vec![workflow],
@@ -5224,16 +5081,17 @@ async fn sankey_action() {
     .awaiting_sankey_upload_intent_decisions
     .push(Some(IntentDecision::UploadImmediately));
 
-  engine.process_log(TestLog::new("foo"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(
+  let path_logs = [
+    TestLog::new("foo"),
+    TestLog::new("bar_loop"),
+    TestLog::new("bar_loop"),
+    TestLog::new("bar_loop"),
     TestLog::new("bar").with_tags(labels! { "field_to_extract_key" => "field_to_extract_value" }),
-  );
-  engine.process_log(
     TestLog::new("dar").with_tags(labels! { "field_to_extract_from" => "extracted_value" }),
-  );
+  ];
+  for log in &path_logs {
+    engine.process_log(log.clone());
+  }
 
   1.milliseconds().sleep().await;
 
@@ -5283,19 +5141,32 @@ async fn sankey_action() {
     },
   );
 
+  let steps: Vec<_> = path_logs
+    .iter()
+    .map(|log| json!({"message": log.message, "fields": log.tags}))
+    .collect();
+  let nodes: Vec<_> = first_upload
+    .nodes
+    .iter()
+    .map(|node| &node.extracted_value)
+    .collect();
+  export_engine(
+    "native-sankey",
+    "sankey",
+    json!({
+      "workflowBytesBase64": encode(vec![proto]),
+      "steps": steps,
+      "sankey": {"id":first_upload.id, "pathId":first_upload.path_id, "nodes":nodes},
+    }),
+  )
+  .await;
+
   // Emit exactly the same sankey path again. This time the Sankey path should not be uploaded as it
   // was uploaded already previously.
 
-  engine.process_log(TestLog::new("foo"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(
-    TestLog::new("bar").with_tags(labels! { "field_to_extract_key" => "field_to_extract_value" }),
-  );
-  engine.process_log(
-    TestLog::new("dar").with_tags(labels! { "field_to_extract_from" => "extracted_value" }),
-  );
+  for log in path_logs {
+    engine.process_log(log);
+  }
 
   1.milliseconds().sleep().await;
 

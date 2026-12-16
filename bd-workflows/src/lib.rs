@@ -19,6 +19,8 @@
 pub mod actions_flush_buffers;
 pub mod config;
 pub mod engine;
+#[cfg(test)]
+mod fixture;
 mod generate_log;
 pub mod metrics;
 mod sankey_diagram;
