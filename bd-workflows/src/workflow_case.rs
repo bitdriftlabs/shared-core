@@ -175,12 +175,6 @@ pub(super) fn run_case_with_kind<'a>(
       runs: result.runs,
       tracing_active: result.tracing_active,
     });
-    case.pending = result
-      .native
-      .logs_to_inject
-      .into_iter()
-      .map(|(id, log)| (id.to_owned(), log))
-      .collect();
   }
   case.export(kind);
   observations
@@ -409,6 +403,27 @@ impl WorkflowCase {
     event["savedFields"] = json!(saved_fields);
     event["tracingActive"] = json!(tracing_active);
     let generated_logs = generated_logs(&result);
+    // Keep a copy for the next step while returning the original logs for native assertions.
+    self.pending = result
+      .logs_to_inject
+      .iter()
+      .map(|(id, log)| {
+        (
+          (*id).to_owned(),
+          Log {
+            log_level: log.log_level,
+            log_type: log.log_type,
+            message: log.message.clone(),
+            fields: log.fields.clone(),
+            matching_fields: log.matching_fields.clone(),
+            command_attachment: log.command_attachment.clone(),
+            session_id: log.session_id.clone(),
+            occurred_at: log.occurred_at,
+            capture_session: log.capture_session,
+          },
+        )
+      })
+      .collect();
     event["generatedLogs"] = json!(generated_logs);
     self.events.push(event);
     (

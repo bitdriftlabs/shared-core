@@ -816,20 +816,19 @@ fn generated_log_chain_workflow() {
     )],
   );
   let proto = WorkflowBuilder::new("native-generated-chain", &[&a, &b, &c, &d]).build();
-  let steps = run_case(
-    proto,
-    [
-      log("trigger", 0),
-      log("derived", 1).injected("derived-id"),
-      log("derived-again", 2)
-        .injected("second-id")
-        .expect(&["metric:chained:1"]),
-      log("derived-again", 3),
-    ],
+  let mut case = WorkflowCase::new(proto);
+  let first = case.step(log("trigger", 0));
+  assert_eq!(first.logs_to_inject.iter().count(), 1);
+  let second = case.step(log("derived", 1).injected("derived-id"));
+  assert_eq!(second.logs_to_inject.iter().count(), 1);
+  let third = case.step(
+    log("derived-again", 2)
+      .injected("second-id")
+      .expect(&["metric:chained:1"]),
   );
-  assert_eq!(steps[0].generated_logs.len(), 1);
-  assert_eq!(steps[1].generated_logs.len(), 1);
-  assert_eq!(steps[2].generated_logs, [] as [Value; 0]);
+  assert!(third.logs_to_inject.is_empty());
+  case.step(log("derived-again", 3));
+  case.finish();
 }
 
 #[test]
