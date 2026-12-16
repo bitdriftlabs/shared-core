@@ -5,6 +5,10 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
+#[path = "./workflow_case.rs"]
+mod workflow_case;
+
+use self::workflow_case::{Step, log, run_case, run_case_with_kind};
 use crate::config::{
   ActionEmitMetric,
   ActionFlushBuffers,
@@ -29,7 +33,17 @@ use crate::workflow::{
   WorkflowResultStats,
   command_details,
 };
-use bd_log_matcher::builder::{field_equals, message_equals};
+use bd_log_matcher::builder::{
+  and,
+  field_double_equals,
+  field_equals,
+  log_level_equals,
+  log_type_equals,
+  message_equals,
+  message_regex_matches,
+  not,
+  or,
+};
 use bd_log_matcher::matcher::MatchContext;
 use bd_log_primitives::tiny_set::{TinyMap, TinySet};
 use bd_log_primitives::{
@@ -57,8 +71,28 @@ use bd_log_primitives::{
   SPAN_TYPE_START,
   log_level,
 };
+use bd_proto::protos::log_matcher::log_matcher::LogMatcher;
+use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
+  BaseLogMatcher,
+  Matcher,
+  base_log_matcher,
+};
 use bd_proto::protos::logging::payload::data::Data_type;
 use bd_proto::protos::logging::payload::{ArrayData, BinaryData, Data, LogType, MapData};
+use bd_proto::protos::state::scope::StateScope;
+use bd_proto::protos::value_matcher::value_matcher::double_value_match::Double_value_match_type;
+use bd_proto::protos::value_matcher::value_matcher::int_value_match::Int_value_match_type;
+use bd_proto::protos::value_matcher::value_matcher::json_path_value_match::{
+  KeyOrIndex,
+  key_or_index,
+};
+use bd_proto::protos::value_matcher::value_matcher::{
+  DoubleValueMatch,
+  IntValueMatch,
+  JsonPathValueMatch,
+  Operator,
+  SemVerValueMatch,
+};
 use bd_proto::protos::workflow::workflow as workflow_proto;
 use bd_proto::protos::workflow::workflow::workflow::action::Action_type;
 use bd_proto::protos::workflow::workflow::workflow::{Rule, transition_extension};
@@ -76,10 +110,13 @@ use bd_state::{InMemoryStateReader, Scope, StateChange, string_value};
 use bd_stats_common::{MetricType, labels};
 use bd_test_helpers::workflow::macros::rule;
 use bd_test_helpers::workflow::{
+  TestFieldRef,
+  TestFieldType,
   WorkflowBuilder,
   make_emit_counter_action,
   make_emit_sankey_action,
   make_flush_buffers_action,
+  make_generate_log_action_proto,
   make_on_new_session_rule,
   make_sankey_extraction,
   make_sankey_value_field_extracted,
@@ -89,6 +126,7 @@ use bd_test_helpers::workflow::{
   make_save_message_extraction_with_regex,
   make_save_timestamp_extraction,
   make_start_tracing_action,
+  make_state_change_rule as make_fixture_state_change_rule,
   metric_value,
   state,
 };
@@ -99,6 +137,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::vec;
+use time::OffsetDateTime;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
 use transition_extension::sankey_diagram_value_extraction::Value_type;
@@ -106,6 +145,1180 @@ use transition_extension::sankey_diagram_value_extraction::Value_type;
 #[ctor::ctor(unsafe)]
 fn test_global_init() {
   bd_test_helpers_core::test_global_init();
+}
+
+fn generated_steps<'a>(messages: &[&'a str], prefix: &[&'a str], count: usize) -> Vec<Step<'a>> {
+  let mut seed = 0x1bad_f00d_u64;
+  (0 .. count)
+    .map(|index| {
+      // Fixed LCG sequence gives the browser test varied transitions without flaky random input.
+      seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+      let selected =
+        usize::try_from((seed >> 32) % u64::try_from(messages.len()).unwrap()).unwrap();
+      let message = prefix.get(index).copied().unwrap_or(messages[selected]);
+      let now_ms = i64::try_from(index).unwrap() * 17;
+      let occurred_ms = if index % 11 == 0 {
+        now_ms - 250
+      } else {
+        now_ms
+      };
+      log(message, now_ms).occurred(occurred_ms).observe()
+    })
+    .collect()
+}
+
+#[test]
+fn counted_workflow() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition_with_actions(
+    &b,
+    rule!(message_equals("foo"); times 2),
+    &[make_emit_counter_action("hits", metric_value(1), vec![])],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("bar")),
+    &[make_emit_counter_action("done", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("foo", 0),
+      log("foo", 100).expect(&["metric:hits:1"]),
+      log("bar", 200).expect(&["metric:done:1"]),
+    ],
+  );
+}
+
+#[test]
+fn boolean_log_matcher_workflow() {
+  // The three branches also exercise a missing field and a negated field match.
+  let matcher = and(vec![
+    or(vec![message_equals("go"), field_equals("user", "admin")]),
+    not(field_equals("user", "blocked")),
+  ]);
+  let a = state("A");
+  let b = state("B");
+  let a = a.declare_transition_with_actions(
+    &b,
+    rule!(matcher),
+    &[make_emit_counter_action(
+      "boolean-hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = b.declare_transition(&a, rule!(message_equals("reset")));
+  let proto = WorkflowBuilder::new("native-boolean-log", &[&a, &b]).build();
+  run_case(
+    proto,
+    [
+      log("go", 0).expect(&["metric:boolean-hit:1"]),
+      log("reset", 100),
+      log("noise", 200)
+        .field("user", "admin")
+        .expect(&["metric:boolean-hit:1"]),
+      log("reset", 300),
+      log("go", 400).field("user", "blocked"),
+      log("noise", 500).field("user", "alice"),
+      log("go", 600)
+        .field("user", "alice")
+        .expect(&["metric:boolean-hit:1"]),
+    ],
+  );
+}
+
+#[test]
+fn special_log_tag_workflow() {
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(or(vec![
+      log_level_equals(2),
+      log_type_equals(LogType::RESOURCE)
+    ])),
+    &[make_emit_counter_action(
+      "special-tag",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-special-log-tags", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("debug-normal", 0),
+      log("info-normal", 100)
+        .tags(log_level::INFO, LogType::NORMAL)
+        .expect(&["metric:special-tag:1"]),
+      log("debug-resource", 200)
+        .tags(log_level::DEBUG, LogType::RESOURCE)
+        .expect(&["metric:special-tag:1"]),
+      log("warning-normal", 300).tags(log_level::WARNING, LogType::NORMAL),
+      log("info-resource", 400)
+        .tags(log_level::INFO, LogType::RESOURCE)
+        .expect(&["metric:special-tag:1"]),
+      log("debug-span", 500).tags(log_level::DEBUG, LogType::SPAN),
+    ],
+  );
+}
+
+#[test]
+fn timeout_workflow() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("foo")));
+  let b = b.with_timeout(
+    &c,
+    1.seconds(),
+    &[make_emit_counter_action("expired", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-timeout", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("foo", 0),
+      log("noise", 1000).expect(&["metric:expired:1"]),
+    ],
+  );
+}
+
+#[test]
+fn zero_state_timeout_fires_on_next_log() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("enter")));
+  let b = b.with_timeout(
+    &c,
+    0.milliseconds(),
+    &[make_emit_counter_action(
+      "immediate",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-zero-timeout", &[&a, &b, &c]).build();
+  let steps = run_case(
+    proto,
+    [
+      log("enter", 0),
+      log("next", 1).expect(&["metric:immediate:1"]),
+      log("next", 2),
+      log("enter", 3),
+      log("next", 4).expect(&["metric:immediate:1"]),
+    ],
+  );
+  assert_eq!(steps[0].runs, [["B"]]);
+  assert!(steps[1].stats.processed_timeout);
+  assert_eq!(steps[1].runs, [["A"]]);
+}
+
+#[test]
+fn duration_limit_workflow() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let a = state("A").declare_transition(&b, rule!(message_equals("start")));
+  let proto = WorkflowBuilder::new("native-duration-limit", &[&a, &b, &c])
+    .with_duration_limit(1.seconds())
+    .build();
+  run_case(
+    proto,
+    [
+      log("start", 0),
+      log("finish", 1000).expect(&["metric:completed:1"]),
+      log("start", 2000),
+      log("finish", 3001),
+      log("start", 4000),
+      log("finish", 4500).expect(&["metric:completed:1"]),
+    ],
+  );
+}
+
+#[test]
+fn matched_log_limit_workflow() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_emit_counter_action("started", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-matched-log-limit", &[&a, &b, &c])
+    .with_log_limit(1)
+    .build();
+  run_case(
+    proto,
+    [
+      log("start", 0).expect(&["metric:started:1"]),
+      log("finish", 100),
+      log("start", 200).expect(&["metric:started:1"]),
+      log("finish", 300),
+    ],
+  );
+}
+
+#[test]
+fn parallel_workflow() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("hit")),
+    &[make_emit_counter_action("hits", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-parallel", &[&a, &b, &c])
+    .with_parallel_execution(Some(3))
+    .build();
+  run_case(
+    proto,
+    [
+      log("start", 0),
+      log("start", 100),
+      log("hit", 200).expect(&["metric:hits:1", "metric:hits:1"]),
+    ],
+  );
+}
+
+#[test]
+fn long_parallel_count_workflow() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("hit"); times 2),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-long-parallel-count", &[&a, &b, &c])
+    .with_parallel_execution(Some(3))
+    .build();
+  let events = generated_steps(
+    &["start", "hit", "noise"],
+    &["start", "start", "hit", "hit"],
+    128,
+  );
+  let output = run_case(proto, events);
+  let mut observed_parallel_completion = false;
+  for event in output {
+    let message = event.message.as_str();
+    let actions = event.actions;
+    assert!(actions.len() <= 3);
+    observed_parallel_completion |= actions.len() > 1;
+    for action in actions {
+      assert_eq!(message, "hit");
+      assert_eq!(action, "metric:completed:1");
+    }
+  }
+  assert!(observed_parallel_completion);
+}
+
+#[test]
+fn sampled_workflow() {
+  // The injected roll is shared by the native workflow's matchers for one incoming log.
+  let sampled = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::SampledMatch(
+        base_log_matcher::SampledMatch {
+          sample_rate: 500_000,
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(sampled),
+    &[make_emit_counter_action("sampled", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-sampled", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("first", 0).roll(500_000),
+      log("second", 100)
+        .roll(499_999)
+        .expect(&["metric:sampled:1"]),
+      log("third", 200).roll(0).expect(&["metric:sampled:1"]),
+      log("fourth", 300).roll(999_999),
+      log("fifth", 400)
+        .roll(499_999)
+        .expect(&["metric:sampled:1"]),
+    ],
+  );
+}
+
+#[test]
+fn numeric_field_workflow() {
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(field_double_equals("user", 1.5)),
+    &[make_emit_counter_action("numeric", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-numeric-field", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("exact", 0)
+        .field("user", "1.5")
+        .expect(&["metric:numeric:1"]),
+      log("decimal", 100)
+        .field("user", "1.50")
+        .expect(&["metric:numeric:1"]),
+      log("leading-space", 200).field("user", " 1.5"),
+      log("plus", 300)
+        .field("user", "+1.5")
+        .expect(&["metric:numeric:1"]),
+      log("exponent", 400)
+        .field("user", "1.5e0")
+        .expect(&["metric:numeric:1"]),
+      log("hex", 500).field("user", "0x1.8"),
+      log("nan", 600).field("user", "NaN"),
+      log("unset", 700),
+    ],
+  );
+}
+
+#[test]
+fn int_field_workflow() {
+  // Native parses string fields as f64 before the saturating i32 cast. Keep zero and boundary
+  // behavior in separate configurations so each event's action identifies the comparison.
+  for (name, expected, cases) in [
+    (
+      "zero",
+      0,
+      vec![
+        log("zero", 0)
+          .field("user", "0")
+          .expect(&["metric:int-zero:1"]),
+        log("positive-fraction", 100)
+          .field("user", "0.9")
+          .expect(&["metric:int-zero:1"]),
+        log("negative-fraction", 200)
+          .field("user", "-0.9")
+          .expect(&["metric:int-zero:1"]),
+        log("nan", 300)
+          .field("user", "NaN")
+          .expect(&["metric:int-zero:1"]),
+        log("nonzero", 400).field("user", "1.1"),
+        log("whitespace", 500).field("user", " 0"),
+        log("missing", 600),
+      ],
+    ),
+    (
+      "max",
+      i32::MAX,
+      vec![
+        log("exact", 0)
+          .field("user", "2147483647")
+          .expect(&["metric:int-max:1"]),
+        log("overflow", 100)
+          .field("user", "2147483648")
+          .expect(&["metric:int-max:1"]),
+        log("huge", 200)
+          .field("user", "1e100")
+          .expect(&["metric:int-max:1"]),
+        log("infinite", 300)
+          .field("user", "inf")
+          .expect(&["metric:int-max:1"]),
+        log("below", 400).field("user", "2147483646"),
+        log("invalid", 500).field("user", "0x7fffffff"),
+      ],
+    ),
+  ] {
+    let matcher = LogMatcher {
+      matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+        match_type: Some(base_log_matcher::Match_type::TagMatch(
+          base_log_matcher::TagMatch {
+            tag_key: "user".to_string(),
+            value_match: Some(base_log_matcher::tag_match::Value_match::IntValueMatch(
+              IntValueMatch {
+                operator: Operator::OPERATOR_EQUALS.into(),
+                int_value_match_type: Some(Int_value_match_type::MatchValue(expected)),
+                ..Default::default()
+              },
+            )),
+            ..Default::default()
+          },
+        )),
+        ..Default::default()
+      })),
+      ..Default::default()
+    };
+    let metric = format!("int-{name}");
+    let a = state("A").declare_transition_with_actions(
+      &state("B"),
+      rule!(matcher),
+      &[make_emit_counter_action(&metric, metric_value(1), vec![])],
+    );
+    let b = state("B");
+    let proto = WorkflowBuilder::new(&format!("native-int-{name}"), &[&a, &b])
+      .with_parallel_execution(Some(4))
+      .build();
+    run_case(proto, cases);
+  }
+}
+
+#[test]
+fn version_field_workflow() {
+  // Native version ordering compares mixed numeric/text segments rather than standard semver.
+  let matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::SemVerValueMatch(
+            SemVerValueMatch {
+              operator: Operator::OPERATOR_LESS_THAN_OR_EQUAL.into(),
+              match_value: "1.5.foo.0".to_string(),
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(matcher),
+    &[make_emit_counter_action("version", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-version-field", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("greater-text", 0).field("user", "1.5.fox"),
+      log("less-text", 100)
+        .field("user", "1.5.fo")
+        .expect(&["metric:version:1"]),
+      log("zero-padded", 200)
+        .field("user", "1.05.fo")
+        .expect(&["metric:version:1"]),
+      log("extra-zero", 300)
+        .field("user", "1.5.fo.0")
+        .expect(&["metric:version:1"]),
+      log("mixed", 400)
+        .field("user", "1.5.1.0")
+        .expect(&["metric:version:1"]),
+      log("later-major", 500).field("user", "2.0"),
+      log("unset", 600),
+    ],
+  );
+}
+
+#[test]
+fn json_path_workflow() {
+  let matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::JsonValueMatch(
+            JsonPathValueMatch {
+              operator: Operator::OPERATOR_EQUALS.into(),
+              match_value: "value".to_string(),
+              key_or_index: vec![
+                KeyOrIndex {
+                  key_or_index: Some(key_or_index::Key_or_index::Key("items".to_string())),
+                  ..Default::default()
+                },
+                KeyOrIndex {
+                  key_or_index: Some(key_or_index::Key_or_index::Index(0)),
+                  ..Default::default()
+                },
+                KeyOrIndex {
+                  key_or_index: Some(key_or_index::Key_or_index::Key("inner".to_string())),
+                  ..Default::default()
+                },
+              ],
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(matcher),
+    &[make_emit_counter_action(
+      "json_path",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-json-path", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("match", 0)
+        .field("user", r#"{"items":[{"inner":"value"}]}"#)
+        .expect(&["metric:json_path:1"]),
+      log("other", 100).field("user", r#"{"items":[{"inner":"other"}]}"#),
+      log("empty", 200).field("user", r#"{"items":[]}"#),
+      log("duplicate", 300)
+        .field(
+          "user",
+          r#"{"items":[{"inner":"value"}],"items":[{"inner":"other"}]}"#,
+        )
+        .expect(&["metric:json_path:1"]),
+      log("extra", 400)
+        .field("user", r#"{"items":[{"inner":"value"}],"extra":null}"#)
+        .expect(&["metric:json_path:1"]),
+      log("unset", 500),
+    ],
+  );
+}
+
+#[test]
+fn regex_workflow() {
+  // Inline flags are valid in Rust. Clients without that syntax can test rejection and
+  // still replay the same inputs using the portable equivalent.
+  for (id, kind, pattern) in [
+    (
+      "native-regex",
+      "inline-regex-flags",
+      r"(?i)^err(or)?[0-9]{2}$",
+    ),
+    (
+      "portable-regex",
+      "workflow",
+      r"^[Ee][Rr][Rr]([Oo][Rr])?[0-9]{2}$",
+    ),
+  ] {
+    let a = state("A").declare_transition_with_actions(
+      &state("B"),
+      rule!(message_regex_matches(pattern)),
+      &[make_emit_counter_action("regex", metric_value(1), vec![])],
+    );
+    let b = state("B");
+    let proto = WorkflowBuilder::new(id, &[&a, &b])
+      .with_parallel_execution(Some(4))
+      .build();
+    run_case_with_kind(
+      kind,
+      proto,
+      [
+        log("err12", 0).expect(&["metric:regex:1"]),
+        log("ERROR34", 100).expect(&["metric:regex:1"]),
+        log("error5", 200),
+        log("error56", 300).expect(&["metric:regex:1"]),
+        log("xxerror78", 400),
+        log("error99\n", 500),
+      ],
+    );
+  }
+}
+
+#[test]
+fn default_string_value_workflow() {
+  use bd_proto::protos::value_matcher::value_matcher::StringValueMatch;
+
+  // The oneof was added after the original value field. Native treats its absence as "".
+  let matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::MessageMatch(
+        base_log_matcher::MessageMatch {
+          string_value_match: MessageField::some(StringValueMatch {
+            operator: Operator::OPERATOR_EQUALS.into(),
+            ..Default::default()
+          }),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_actions(
+    &state("B"),
+    rule!(matcher),
+    &[make_emit_counter_action("empty", metric_value(1), vec![])],
+  );
+  let b = state("B");
+  let proto = WorkflowBuilder::new("native-default-string-value", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("nonempty", 0),
+      log("", 100).expect(&["metric:empty:1"]),
+      log("", 200).expect(&["metric:empty:1"]),
+    ],
+  );
+}
+
+#[test]
+fn new_session_workflow() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(message_equals("foo")),
+    &[make_emit_counter_action("log", metric_value(1), vec![])],
+  );
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    make_on_new_session_rule(),
+    &[make_emit_counter_action("session", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-new-session", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("foo", 0)
+        .session("session-1")
+        .expect(&["metric:session:1", "metric:log:1"]),
+      log("foo", 100).session("session-1"),
+      log("foo", 200)
+        .session("session-2")
+        .expect(&["metric:session:1", "metric:log:1"]),
+      log("other", 300).session("session-2"),
+    ],
+  );
+}
+
+#[test]
+fn state_change_workflow() {
+  let b = state("B");
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    make_fixture_state_change_rule(StateScope::FEATURE_FLAG, "plan", Some("enabled")),
+    &[make_emit_counter_action("enabled", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-state-change", &[&a, &b])
+    .with_parallel_execution(Some(4))
+    .build();
+  run_case(
+    proto,
+    [
+      log("ready", 0).session("conformance"),
+      log("state-change", 100).flag("plan", Some("disabled")),
+      log("state-change", 200)
+        .flag("plan", Some("enabled"))
+        .expect(&["metric:enabled:1"]),
+      log("state-change", 300).flag("plan", Some("disabled")),
+      log("state-change", 400)
+        .flag("plan", Some("enabled"))
+        .expect(&["metric:enabled:1"]),
+      log("state-change", 500).flag("plan", None),
+    ],
+  );
+}
+
+#[test]
+fn generated_log_workflow() {
+  let c = state("C");
+  let b = state("B").declare_transition_with_all(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_generate_log_action_proto(
+      "derived",
+      &[
+        (
+          "saved",
+          TestFieldType::Single(TestFieldRef::SavedFieldId("amount")),
+        ),
+        (
+          "duration",
+          TestFieldType::Subtract(
+            TestFieldRef::SavedTimestampId("end"),
+            TestFieldRef::SavedTimestampId("start"),
+          ),
+        ),
+        (
+          "current",
+          TestFieldType::Single(TestFieldRef::FieldFromCurrentLog("amount")),
+        ),
+        (
+          "missing",
+          TestFieldType::Single(TestFieldRef::FieldFromCurrentLog("missing")),
+        ),
+      ],
+      "derived-id",
+      LogType::NORMAL,
+    )],
+    &[make_save_timestamp_extraction("end")],
+  );
+  let a = state("A").declare_transition_with_all(
+    &b,
+    rule!(message_equals("start")),
+    &[],
+    &[
+      make_save_field_extraction("amount", "amount"),
+      make_save_timestamp_extraction("start"),
+    ],
+  );
+  let proto = WorkflowBuilder::new("native-generated-log", &[&a, &b, &c]).build();
+  let steps = run_case(
+    proto,
+    [
+      log("start", 0).field("amount", "10"),
+      log("finish", 3).field("amount", "7"),
+      log("finish", 6).field("amount", "7"),
+    ],
+  );
+  assert_eq!(steps[0].generated_logs, [] as [Value; 0]);
+  assert_eq!(steps[1].generated_logs.len(), 1);
+  assert_eq!(steps[2].generated_logs, [] as [Value; 0]);
+  let fields = &steps[1].generated_logs[0]["fields"];
+  assert_eq!(fields["duration"], "3");
+  assert_eq!(fields["saved"], "10");
+  assert_eq!(fields["current"], "7");
+  assert!(fields["missing"].is_null());
+}
+
+#[test]
+fn generated_log_chain_workflow() {
+  let d = state("D");
+  let c = state("C").declare_transition_with_actions(
+    &d,
+    rule!(field_equals("_generate_log_id", "second-id")),
+    &[make_emit_counter_action("chained", metric_value(1), vec![])],
+  );
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(field_equals("_generate_log_id", "derived-id")),
+    &[make_generate_log_action_proto(
+      "derived-again",
+      &[],
+      "second-id",
+      LogType::NORMAL,
+    )],
+  );
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    rule!(message_equals("trigger")),
+    &[make_generate_log_action_proto(
+      "derived",
+      &[],
+      "derived-id",
+      LogType::NORMAL,
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-generated-chain", &[&a, &b, &c, &d]).build();
+  let steps = run_case(
+    proto,
+    [
+      log("trigger", 0),
+      log("derived", 1).injected("derived-id"),
+      log("derived-again", 2)
+        .injected("second-id")
+        .expect(&["metric:chained:1"]),
+      log("derived-again", 3),
+    ],
+  );
+  assert_eq!(steps[0].generated_logs.len(), 1);
+  assert_eq!(steps[1].generated_logs.len(), 1);
+  assert_eq!(steps[2].generated_logs, [] as [Value; 0]);
+}
+
+#[test]
+fn tracing_workflow() {
+  let c = state("C");
+  let b = state("B").declare_transition(&c, rule!(message_equals("finish")));
+  let a = state("A").declare_transition_with_actions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_start_tracing_action()],
+  );
+  let proto = WorkflowBuilder::new("native-tracing", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("start", 0).expect(&["startTracing"]),
+      log("unrelated", 100),
+      log("finish", 200),
+      log("start", 300).expect(&["startTracing"]),
+    ],
+  );
+}
+
+#[test]
+fn separate_clock_workflow() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.with_timeout(
+    &c,
+    1.seconds(),
+    &[make_emit_counter_action("expired", metric_value(1), vec![])],
+  );
+  let proto = WorkflowBuilder::new("native-separate-clock", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("start", 10_000).occurred(100),
+      log("noise", 10_999).occurred(50_000),
+      log("noise", 11_000)
+        .occurred(200)
+        .expect(&["metric:expired:1"]),
+    ],
+  );
+}
+
+fn branch_loop(id: &str) -> workflow_proto::Workflow {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition(&b, rule!(message_equals("start")));
+  let b = b.declare_transition_with_actions(
+    &a,
+    rule!(message_equals("repeat")),
+    &[make_emit_counter_action(
+      "repeated",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  WorkflowBuilder::new(id, &[&a, &b, &c]).build()
+}
+
+#[test]
+fn branch_loop_workflow() {
+  let proto = branch_loop("native-branch-loop");
+  run_case(
+    proto,
+    [
+      log("start", 0),
+      log("repeat", 100).expect(&["metric:repeated:1"]),
+      log("finish", 200),
+      log("start", 300),
+      log("finish", 400).expect(&["metric:finished:1"]),
+    ],
+  );
+}
+
+#[test]
+fn long_branch_loop_workflow() {
+  let proto = branch_loop("native-long-branch-loop");
+  let events = generated_steps(&["start", "repeat", "finish", "noise"], &[], 128);
+  // Check invariants across the generated sequence independently of the exported actions.
+  let output = run_case(proto, events);
+  let mut seen = BTreeSet::new();
+  for event in output {
+    let message = event.message.as_str();
+    let actions = event.actions;
+    assert!(actions.len() <= 1);
+    for action in actions {
+      let expected = match message {
+        "repeat" => "metric:repeated:1",
+        "finish" => "metric:finished:1",
+        _ => panic!("unexpected action for {message}"),
+      };
+      assert_eq!(action, expected);
+      seen.insert(expected);
+    }
+  }
+  assert_eq!(
+    seen,
+    BTreeSet::from(["metric:repeated:1", "metric:finished:1"])
+  );
+}
+
+#[test]
+fn exclusive_reset_workflow() {
+  let a = state("A");
+  let b = state("B");
+  let c = state("C");
+  let a = a.declare_transition_with_actions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_emit_counter_action("started", metric_value(1), vec![])],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("finish")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-exclusive-reset", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("start", 0).expect(&["metric:started:1"]),
+      log("start", 100).expect(&["metric:started:1"]),
+      log("finish", 200).expect(&["metric:finished:1"]),
+    ],
+  );
+}
+
+#[test]
+fn saved_run_signature_workflow() {
+  let mut a = state("A");
+  let mut b = state("B");
+  let mut c = state("C");
+  let d = state("D");
+  a = a.declare_transition_with_extractions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("saved_user", "user")],
+  );
+  b = b.declare_transition(&c, rule!(message_equals("finish")));
+  c = c.declare_transition_with_actions(
+    &d,
+    rule!(message_equals("done")),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-signature", &[&a, &b, &c, &d])
+    .with_parallel_execution(Some(3))
+    .build();
+  run_case(
+    proto,
+    [
+      log("start", 0).field("user", "u1"),
+      log("noop", 100),
+      log("finish", 200),
+      log("start", 300).field("user", "u2"),
+      log("noop", 400),
+      log("finish", 500),
+      log("start", 600).field("user", "u3"),
+      log("start", 700).field("user", "u1"),
+      log("done", 800).expect(&["metric:completed:1"]),
+    ],
+  );
+}
+
+#[test]
+fn saved_value_match_workflow() {
+  use bd_proto::protos::log_matcher::log_matcher::LogMatcher;
+  use bd_proto::protos::log_matcher::log_matcher::log_matcher::{
+    BaseLogMatcher,
+    Matcher,
+    base_log_matcher,
+  };
+  use bd_proto::protos::value_matcher::value_matcher::string_value_match::String_value_match_type;
+  use bd_proto::protos::value_matcher::value_matcher::{Operator, StringValueMatch};
+
+  let saved_matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::MessageMatch(
+        base_log_matcher::MessageMatch {
+          string_value_match: MessageField::some(StringValueMatch {
+            operator: Operator::OPERATOR_EQUALS.into(),
+            string_value_match_type: Some(String_value_match_type::SaveFieldId(
+              "saved_user".to_string(),
+            )),
+            ..Default::default()
+          }),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_extractions(
+    &state("B"),
+    rule!(message_equals("uid=u123")),
+    &[make_save_message_extraction_with_regex(
+      "saved_user",
+      Some(r"uid=(u\d+)"),
+    )],
+  );
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(saved_matcher),
+    &[make_emit_counter_action(
+      "saved_hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-value-match", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("uid=u123", 0),
+      log("u999", 100),
+      log("u123", 200).expect(&["metric:saved_hit:1"]),
+    ],
+  );
+}
+
+#[test]
+fn saved_int_match_workflow() {
+  let saved_matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::IntValueMatch(
+            IntValueMatch {
+              operator: Operator::OPERATOR_EQUALS.into(),
+              int_value_match_type: Some(Int_value_match_type::SaveFieldId("expected".to_string())),
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_extractions(
+    &state("B"),
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("expected", "user")],
+  );
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(saved_matcher),
+    &[make_emit_counter_action(
+      "saved-int-hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-int-match", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("start", 0).field("user", "7"),
+      log("check", 100)
+        .field("user", "7.9")
+        .expect(&["metric:saved-int-hit:1"]),
+      log("start", 200).field("user", "7.9"),
+      log("check", 300).field("user", "7"),
+      log("start", 400).field("user", "13"),
+      log("check", 500)
+        .field("user", "13.0")
+        .expect(&["metric:saved-int-hit:1"]),
+      log("start", 600).field("user", "0"),
+      log("check", 700)
+        .field("user", "NaN")
+        .expect(&["metric:saved-int-hit:1"]),
+    ],
+  );
+}
+
+#[test]
+fn saved_double_match_workflow() {
+  let saved_matcher = LogMatcher {
+    matcher: Some(Matcher::BaseMatcher(BaseLogMatcher {
+      match_type: Some(base_log_matcher::Match_type::TagMatch(
+        base_log_matcher::TagMatch {
+          tag_key: "user".to_string(),
+          value_match: Some(base_log_matcher::tag_match::Value_match::DoubleValueMatch(
+            DoubleValueMatch {
+              operator: Operator::OPERATOR_EQUALS.into(),
+              double_value_match_type: Some(Double_value_match_type::SaveFieldId(
+                "expected".to_string(),
+              )),
+              ..Default::default()
+            },
+          )),
+          ..Default::default()
+        },
+      )),
+      ..Default::default()
+    })),
+    ..Default::default()
+  };
+  let a = state("A").declare_transition_with_extractions(
+    &state("B"),
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("expected", "user")],
+  );
+  let c = state("C");
+  let b = state("B").declare_transition_with_actions(
+    &c,
+    rule!(saved_matcher),
+    &[make_emit_counter_action(
+      "saved-double-hit",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-saved-double-match", &[&a, &b, &c]).build();
+  run_case(
+    proto,
+    [
+      log("start", 0).field("user", "13"),
+      log("check", 100)
+        .field("user", "13.0")
+        .expect(&["metric:saved-double-hit:1"]),
+      log("start", 200).field("user", "bad"),
+      log("check", 300).field("user", "13"),
+      log("start", 400).field("user", "NaN"),
+      log("check", 500)
+        .field("user", "NaN")
+        .expect(&["metric:saved-double-hit:1"]),
+      log("start", 600).field("user", "+Inf"),
+      log("check", 700).field("user", "Inf"),
+      log("start", 800).field("user", "1.5"),
+      log("check", 900).field("user", "1.5000000000000002"),
+    ],
+  );
 }
 
 #[test]
@@ -805,11 +2018,49 @@ impl AnnotatedWorkflow {
   }
 
   fn process_log(&mut self, log: TestLog) -> WorkflowResult<'_> {
+    self.process_log_with_roll(log, 0)
+  }
+
+  fn process_log_with_roll(&mut self, log: TestLog, sampled_roll: u32) -> WorkflowResult<'_> {
     self.workflow.process_event(
       &self.config,
       WorkflowEvent::Log(&bd_log_primitives::Log {
-        log_type: LogType::NORMAL,
-        log_level: log_level::DEBUG,
+        log_type: log.log_type,
+        log_level: log.log_level,
+        message: LogMessage::String(log.message),
+        session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
+        occurred_at: log.occurred_at,
+        fields: bd_test_helpers::workflow::make_tags(log.tags),
+        matching_fields: LogFields::new(),
+        command_attachment: None,
+        capture_session: None,
+      }),
+      &bd_state::InMemoryStateReader::default(),
+      log.now,
+      sampled_roll,
+      bd_log_matcher::matcher::MatchContext::default(),
+      &mut self.command_last_started_at_ns,
+    )
+  }
+
+  fn process_injected_log(&mut self, log: &Log, now: OffsetDateTime) -> WorkflowResult<'_> {
+    self.workflow.process_event(
+      &self.config,
+      WorkflowEvent::Log(log),
+      &InMemoryStateReader::default(),
+      now,
+      0,
+      MatchContext::default(),
+      &mut self.command_last_started_at_ns,
+    )
+  }
+
+  fn process_session_start(&mut self, log: TestLog) -> WorkflowResult<'_> {
+    self.workflow.process_event(
+      &self.config,
+      WorkflowEvent::SessionStart(&bd_log_primitives::Log {
+        log_type: log.log_type,
+        log_level: log.log_level,
         message: LogMessage::String(log.message),
         session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
         occurred_at: log.occurred_at,
@@ -826,22 +2077,17 @@ impl AnnotatedWorkflow {
     )
   }
 
-  fn process_session_start(&mut self, log: TestLog) -> WorkflowResult<'_> {
+  fn process_state_change(&mut self, change: &StateChange) -> WorkflowResult<'_> {
+    let fields = LogFields::new();
     self.workflow.process_event(
       &self.config,
-      WorkflowEvent::SessionStart(&bd_log_primitives::Log {
-        log_type: LogType::NORMAL,
-        log_level: log_level::DEBUG,
-        message: LogMessage::String(log.message),
-        session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
-        occurred_at: log.occurred_at,
-        fields: bd_test_helpers::workflow::make_tags(log.tags),
-        matching_fields: LogFields::new(),
-        command_attachment: None,
-        capture_session: None,
-      }),
+      WorkflowEvent::StateChange(
+        change,
+        bd_log_primitives::FieldsRef::new(&fields, &fields),
+        "conformance",
+      ),
       &bd_state::InMemoryStateReader::default(),
-      log.now,
+      change.timestamp,
       0,
       bd_log_matcher::matcher::MatchContext::default(),
       &mut self.command_last_started_at_ns,
@@ -2761,23 +4007,25 @@ fn tracing_starts_once_per_run_and_ends_on_completion() {
   );
   mid = mid.declare_transition_with_actions(&done, rule!(message_equals("stop")), &[]);
 
-  let config = WorkflowBuilder::new("tracing-lifecycle", &[&start, &mid, &done]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
-
-  let start_result = workflow.process_log(TestLog::new("start"));
-  assert_eq!(1, start_result.stats.tracing_starts);
-  assert_eq!(0, start_result.stats.tracing_ends);
-  assert!(workflow.runs().iter().any(Run::tracing_active));
-
-  let tick_result = workflow.process_log(TestLog::new("tick"));
-  assert_eq!(0, tick_result.stats.tracing_starts);
-  assert_eq!(0, tick_result.stats.tracing_ends);
-  assert!(workflow.runs().iter().any(Run::tracing_active));
-
-  let stop_result = workflow.process_log(TestLog::new("stop"));
-  assert_eq!(0, stop_result.stats.tracing_starts);
-  assert_eq!(1, stop_result.stats.tracing_ends);
-  assert!(!workflow.runs().iter().any(Run::tracing_active));
+  let proto = WorkflowBuilder::new("tracing-lifecycle", &[&start, &mid, &done]).build();
+  let steps = run_case(
+    proto,
+    [
+      log("start", 0).expect(&["startTracing"]),
+      // The rule fires again, but the run is already tracing.
+      log("tick", 100).expect(&["startTracing"]),
+      log("stop", 200),
+    ],
+  );
+  for (step, (starts, ends, active)) in
+    steps
+      .iter()
+      .zip([(1, 0, true), (0, 0, true), (0, 1, false)])
+  {
+    assert_eq!(step.stats.tracing_starts, starts);
+    assert_eq!(step.stats.tracing_ends, ends);
+    assert_eq!(step.tracing_active, active);
+  }
 }
 
 #[test]

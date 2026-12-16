@@ -15,9 +15,11 @@ use super::engine_test_helpers::{
 use crate::actions_flush_buffers::StreamingBuffersAction;
 use crate::config::{Action, Config, FlushBufferId, WorkflowDebugMode, WorkflowsConfiguration};
 use crate::engine::{ProcessLocalPendingFlushState, WorkflowsEngineConfig, WorkflowsEngineResult};
+use crate::fixture::{encode, export_engine};
 use crate::test::{MakeConfig, TestLog};
 use crate::workflow::{
   CommandArtifactMetadata,
+  CommandCancellationReason,
   Workflow,
   WorkflowCommandCompletionError,
   WorkflowCommandOutcome,
@@ -95,6 +97,7 @@ use bd_test_helpers::workflow::{
   extract_metric_tag,
   extract_metric_value,
   make_emit_counter_action,
+  make_emit_histogram_action,
   make_emit_sankey_action,
   make_flush_buffers_action,
   make_generate_log_action_proto,
@@ -110,6 +113,7 @@ use bd_time::TimeDurationExt;
 use bd_workflow_stats::workflow::WorkflowDebugTransitionType;
 use itertools::Itertools;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -119,6 +123,216 @@ use std::vec;
 use time::OffsetDateTime;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
+
+#[tokio::test]
+async fn configuration_replacement_conformance() {
+  let terminal = state("end");
+  let waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("finish")));
+  let initial = state("start").declare_transition(&waiting, rule!(message_equals("hit"); times 2));
+  let changed =
+    state("start").declare_transition(&waiting, rule!(message_equals("new-hit"); times 2));
+  let original_proto =
+    WorkflowBuilder::new("replacement", &[&initial, &waiting, &terminal]).build();
+  let changed_proto = WorkflowBuilder::new("replacement", &[&changed, &waiting, &terminal]).build();
+  let original_config = Config::new(original_proto.clone(), WorkflowDebugMode::None).unwrap();
+  let changed_config = Config::new(changed_proto.clone(), WorkflowDebugMode::None).unwrap();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![original_config.clone()],
+    ))
+    .await;
+  let mut steps = Vec::new();
+  macro_rules! record {
+    ($op:expr, $expected:expr) => {{
+      let runs: Vec<_> = engine
+        .state
+        .workflows
+        .first()
+        .map(|workflow| {
+          workflow
+            .runs()
+            .iter()
+            .map(|run| {
+              run
+                .traversals
+                .iter()
+                .map(|traversal| {
+                  json!({
+                    "state": engine.configs[0].inner().states()[traversal.state_index].id(),
+                    "counts": traversal.matched_logs_counts,
+                  })
+                })
+                .collect::<Vec<_>>()
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+      assert_eq!(runs, $expected);
+      steps.push(json!({ "operation": $op, "runs": runs }));
+    }};
+  }
+
+  engine.process_log(TestLog::new("hit"));
+  record!("log:hit", vec![vec![json!({"state":"start","counts":[1]})]]);
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![original_config.clone()],
+  ));
+  record!(
+    "config:original",
+    vec![vec![json!({"state":"start","counts":[1]})]]
+  );
+  engine.process_log(TestLog::new("hit"));
+  record!(
+    "log:hit",
+    vec![
+      vec![json!({"state":"start","counts":[0]})],
+      vec![json!({"state":"waiting","counts":[0]})]
+    ]
+  );
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![changed_config.clone()],
+  ));
+  record!("config:changed", Vec::<Vec<serde_json::Value>>::new());
+  engine.process_log(TestLog::new("hit"));
+  record!("log:hit", vec![vec![json!({"state":"start","counts":[0]})]]);
+  engine.process_log(TestLog::new("new-hit"));
+  record!(
+    "log:new-hit",
+    vec![vec![json!({"state":"start","counts":[1]})]]
+  );
+  engine.process_log(TestLog::new("new-hit"));
+  record!(
+    "log:new-hit",
+    vec![
+      vec![json!({"state":"start","counts":[0]})],
+      vec![json!({"state":"waiting","counts":[0]})]
+    ]
+  );
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![],
+  ));
+  record!("config:empty", Vec::<Vec<serde_json::Value>>::new());
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![original_config],
+  ));
+  record!("config:original", Vec::<Vec<serde_json::Value>>::new());
+
+  export_engine(
+    "native-config-replacement",
+    "config-replacement",
+    json!({
+      "originalWorkflowBytesBase64": encode(vec![original_proto]),
+      "changedWorkflowBytesBase64": encode(vec![changed_proto]),
+      "steps": steps,
+    }),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn sibling_configuration_replacement_conformance() {
+  let terminal = state("end");
+  let a_waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("a-end")));
+  let a_start =
+    state("start").declare_transition(&a_waiting, rule!(message_equals("a-start"); times 2));
+  let a_changed =
+    state("start").declare_transition(&a_waiting, rule!(message_equals("a-new"); times 2));
+  let b_waiting = state("waiting").declare_transition(&terminal, rule!(message_equals("b-end")));
+  let b_start =
+    state("start").declare_transition(&b_waiting, rule!(message_equals("b-start"); times 2));
+  let original_a = WorkflowBuilder::new("a", &[&a_start, &a_waiting, &terminal]).build();
+  let changed_a = WorkflowBuilder::new("a", &[&a_changed, &a_waiting, &terminal]).build();
+  let sibling = WorkflowBuilder::new("b", &[&b_start, &b_waiting, &terminal]).build();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![
+        Config::new(original_a.clone(), WorkflowDebugMode::None).unwrap(),
+        Config::new(sibling.clone(), WorkflowDebugMode::None).unwrap(),
+      ],
+    ))
+    .await;
+  let mut steps = Vec::new();
+  macro_rules! record {
+    ($operation:expr) => {{
+      let workflows = engine
+        .configs
+        .iter()
+        .zip(&engine.state.workflows)
+        .map(|(config, workflow)| {
+          let runs: Vec<Vec<serde_json::Value>> = workflow
+            .runs()
+            .iter()
+            .map(|run| {
+              run.traversals
+                .iter()
+                .map(|traversal| {
+                  json!({
+                    "state": config.inner().states()[traversal.state_index].id(),
+                    "counts": traversal.matched_logs_counts,
+                  })
+                })
+                .collect()
+            })
+            .collect();
+          json!({ "id": config.inner().id(), "runs": runs })
+        })
+        .collect::<Vec<_>>();
+      steps.push(json!({ "operation": $operation, "workflows": workflows }));
+    }};
+  }
+
+  engine.process_log(TestLog::new("b-start"));
+  record!("log:b-start");
+  engine.process_log(TestLog::new("a-start"));
+  record!("log:a-start");
+  engine.update(WorkflowsEngineConfig::new_with_workflow_configurations(
+    vec![
+      Config::new(changed_a.clone(), WorkflowDebugMode::None).unwrap(),
+      Config::new(sibling.clone(), WorkflowDebugMode::None).unwrap(),
+    ],
+  ));
+  record!("config:changed");
+  engine.process_log(TestLog::new("b-start"));
+  record!("log:b-start");
+  engine.process_log(TestLog::new("a-start"));
+  record!("log:a-start");
+  engine.process_log(TestLog::new("a-new"));
+  record!("log:a-new");
+  engine.process_log(TestLog::new("b-end"));
+  record!("log:b-end");
+  engine.process_log(TestLog::new("a-new"));
+  record!("log:a-new");
+  engine.process_log(TestLog::new("a-end"));
+  record!("log:a-end");
+
+  let changed = &steps[2]["workflows"];
+  let changed_a_runs = changed
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|workflow| workflow["id"] == "a")
+    .unwrap();
+  let sibling_runs = changed
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|workflow| workflow["id"] == "b")
+    .unwrap();
+  assert_eq!(changed_a_runs["runs"], json!([]));
+  assert_eq!(sibling_runs["runs"][1][0]["counts"], json!([1]));
+  export_engine(
+    "native-sibling-replacement",
+    "sibling-replacement",
+    json!({
+      "originalWorkflowBytesBase64": encode(vec![original_a, sibling.clone()]),
+      "changedWorkflowBytesBase64": encode(vec![changed_a, sibling]),
+      "steps": steps,
+    }),
+  )
+  .await;
+}
 
 pub(super) fn workflow_command_rule() -> Rule {
   Rule {
@@ -144,6 +358,150 @@ pub(super) fn workflow_command_rule() -> Rule {
     })),
     ..Default::default()
   }
+}
+
+#[tokio::test]
+async fn command_chain_conformance() {
+  let terminal = state("terminal");
+  let after_command = state("after_command").declare_transition_with_actions(
+    &terminal,
+    rule!(message_equals("follow_up")),
+    &[make_emit_counter_action(
+      "follow_up",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let command = state("command").declare_transition_with_actions(
+    &after_command,
+    workflow_command_rule(),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  let start = state("start").declare_transition(&command, rule!(message_equals("begin")));
+  let proto = WorkflowBuilder::new(
+    "native-command-chain",
+    &[&start, &command, &after_command, &terminal],
+  )
+  .build();
+  let config = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![config],
+    ))
+    .await;
+  let start_time = datetime!(2026-01-01 00:00 UTC);
+  macro_rules! runs {
+    () => {{
+      let runs: Vec<Vec<String>> = engine
+        .state
+        .workflows
+        .first()
+        .map(|workflow| {
+          workflow
+            .runs()
+            .iter()
+            .map(|run| {
+              run
+                .traversals
+                .iter()
+                .map(|traversal| {
+                  engine.configs[0].inner().states()[traversal.state_index]
+                    .id()
+                    .to_string()
+                })
+                .collect()
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+      runs
+    }};
+  }
+  let mut steps = Vec::new();
+
+  let mut pending = None;
+  for (kind, message, offset_ms, actions) in [
+    ("log", "begin", 0, &[][..]),
+    ("log", "execute", 1, &["runCommand"][..]),
+    ("log", "follow_up", 2, &[]),
+    ("completion", "accepted", 3, &["metric:completed:1"]),
+    ("log", "follow_up", 4, &["metric:follow_up:1"]),
+    ("log", "begin", 5, &[]),
+    ("log", "execute", 6, &[]),
+    ("log", "execute", 60_002, &["runCommand"]),
+    ("cancelled", "Command canceled", 60_003, &[]),
+    ("log", "execute", 60_004, &[]),
+  ] {
+    let now = start_time + offset_ms.milliseconds();
+    match kind {
+      "log" => {
+        let result = engine.process_log(timed_command_log(message, now));
+        let mut commands = result.workflow_commands_to_start;
+        if actions == ["runCommand"] {
+          assert!(pending.is_none());
+          pending = Some(commands.pop().unwrap().completion_token());
+        }
+        assert_eq!(commands, [] as [WorkflowCommandRequest; 0]);
+        if actions == ["metric:follow_up:1"] {
+          setup
+            .collector
+            .assert_workflow_counter_eq(1, "follow_up", labels! {});
+        }
+      },
+      "completion" => {
+        let outcome = engine
+          .complete_workflow_command(
+            &pending.take().unwrap(),
+            WorkflowCommandOutcome::Succeeded {
+              message: Some(message.to_owned()),
+              fields: LogFields::default(),
+            },
+            now,
+          )
+          .unwrap();
+        engine.engine.process_event(
+          WorkflowEvent::CommandCompletion {
+            log: &outcome.log,
+            token: &outcome.token,
+          },
+          &TinySet::default(),
+          &bd_state::InMemoryStateReader::default(),
+          now,
+        );
+        setup
+          .collector
+          .assert_workflow_counter_eq(1, "completed", labels! {});
+      },
+      "cancelled" => {
+        engine
+          .complete_workflow_command(
+            &pending.take().unwrap(),
+            WorkflowCommandOutcome::Cancelled {
+              reason: CommandCancellationReason::SessionChanged,
+            },
+            now,
+          )
+          .unwrap();
+      },
+      _ => panic!("unknown command step"),
+    }
+    steps.push(json!({"kind":kind,"message":message, "offsetMs":offset_ms, "runs":runs!(), "actions":actions}));
+  }
+  export_engine(
+    "native-command-chain",
+    "command-chain",
+    json!({
+      "workflowBytesBase64": encode(vec![proto]),
+      "startTimeMs": start_time.unix_timestamp() * 1000,
+      "steps": steps,
+    }),
+  )
+  .await;
 }
 
 #[test]
@@ -4380,7 +4738,53 @@ async fn test_exclusive_workflow_potential_fork() {
   engine_assert_active_runs!(engine; 0; "A", "D");
 }
 
-fn sankey_workflow() -> crate::config::Config {
+#[tokio::test]
+async fn histogram_conformance() {
+  let terminal = state("terminal");
+  let start = state("start").declare_transition_with_actions(
+    &terminal,
+    rule!(message_equals("sample")),
+    &[make_emit_histogram_action(
+      "sample_duration_ms",
+      extract_metric_value("duration_ms"),
+      vec![metric_tag("source", "web")],
+    )],
+  );
+  let proto = WorkflowBuilder::new("native-histogram", &[&start, &terminal]).build();
+  let setup = Setup::new();
+  let mut engine = setup
+    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+      vec![Config::new(proto.clone(), WorkflowDebugMode::None).unwrap()],
+    ))
+    .await;
+  let mut steps = Vec::new();
+  for (log, actions) in [
+    (TestLog::new("ignore"), &[][..]),
+    (
+      TestLog::new("sample").with_tags(labels! { "duration_ms" => "2.5" }),
+      &["histogram:sample_duration_ms:2.5"][..],
+    ),
+  ] {
+    steps.push(json!({"message":log.message, "fields":log.tags, "actions":actions}));
+    engine.process_log(log);
+  }
+  setup.collector.assert_workflow_histogram_observed(
+    2.5,
+    "sample_duration_ms",
+    labels! { "source" => "web" },
+  );
+  export_engine(
+    "native-histogram",
+    "histogram",
+    json!({
+      "workflowBytesBase64": encode(vec![proto]),
+      "steps": steps,
+    }),
+  )
+  .await;
+}
+
+fn sankey_workflow_proto() -> bd_proto::protos::workflow::workflow::Workflow {
   let mut a = state("A");
   let mut b = state("B");
   let mut c = state("C");
@@ -4416,7 +4820,11 @@ fn sankey_workflow() -> crate::config::Config {
     )],
   );
 
-  WorkflowBuilder::new("1", &[&a, &b, &c, &d]).make_config()
+  WorkflowBuilder::new("1", &[&a, &b, &c, &d]).build()
+}
+
+fn sankey_workflow() -> crate::config::Config {
+  Config::new(sankey_workflow_proto(), WorkflowDebugMode::None).unwrap()
 }
 
 #[allow(clippy::many_single_char_names)]
@@ -4640,7 +5048,8 @@ async fn generate_log_action() {
 async fn sankey_action() {
   let setup = Setup::new();
 
-  let workflow = sankey_workflow();
+  let proto = sankey_workflow_proto();
+  let workflow = Config::new(proto.clone(), WorkflowDebugMode::None).unwrap();
   let mut engine = setup
     .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
       vec![workflow],
@@ -4684,16 +5093,17 @@ async fn sankey_action() {
     .awaiting_sankey_upload_intent_decisions
     .push(Some(IntentDecision::UploadImmediately));
 
-  engine.process_log(TestLog::new("foo"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(
+  let path_logs = [
+    TestLog::new("foo"),
+    TestLog::new("bar_loop"),
+    TestLog::new("bar_loop"),
+    TestLog::new("bar_loop"),
     TestLog::new("bar").with_tags(labels! { "field_to_extract_key" => "field_to_extract_value" }),
-  );
-  engine.process_log(
     TestLog::new("dar").with_tags(labels! { "field_to_extract_from" => "extracted_value" }),
-  );
+  ];
+  for log in &path_logs {
+    engine.process_log(log.clone());
+  }
 
   1.milliseconds().sleep().await;
 
@@ -4743,19 +5153,32 @@ async fn sankey_action() {
     },
   );
 
+  let steps: Vec<_> = path_logs
+    .iter()
+    .map(|log| json!({"message": log.message, "fields": log.tags}))
+    .collect();
+  let nodes: Vec<_> = first_upload
+    .nodes
+    .iter()
+    .map(|node| &node.extracted_value)
+    .collect();
+  export_engine(
+    "native-sankey",
+    "sankey",
+    json!({
+      "workflowBytesBase64": encode(vec![proto]),
+      "steps": steps,
+      "sankey": {"id":first_upload.id, "pathId":first_upload.path_id, "nodes":nodes},
+    }),
+  )
+  .await;
+
   // Emit exactly the same sankey path again. This time the Sankey path should not be uploaded as it
   // was uploaded already previously.
 
-  engine.process_log(TestLog::new("foo"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(TestLog::new("bar_loop"));
-  engine.process_log(
-    TestLog::new("bar").with_tags(labels! { "field_to_extract_key" => "field_to_extract_value" }),
-  );
-  engine.process_log(
-    TestLog::new("dar").with_tags(labels! { "field_to_extract_from" => "extracted_value" }),
-  );
+  for log in path_logs {
+    engine.process_log(log);
+  }
 
   1.milliseconds().sleep().await;
 
