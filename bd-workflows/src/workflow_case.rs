@@ -6,23 +6,25 @@
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
 //! A deterministic sequence runs as a native test even when fixture export is disabled.
-//! Each step expects no actions by default. Use `observe()` for generated sequences whose
-//! invariants are asserted across steps by the caller.
+//! Steps expect no actions by default. Use `observe()` when the caller checks the raw
+//! native result or an invariant across steps.
 
 use super::AnnotatedWorkflow;
 use crate::config::{Config, ValueIncrement, WorkflowDebugMode};
 use crate::fixture;
 use crate::test::TestLog;
-use crate::workflow::{Run, TriggeredAction, WorkflowResult, WorkflowResultStats};
-use bd_log_primitives::{Log, LogLevel, log_level};
+use crate::workflow::{Run, TriggeredAction, WorkflowEvent, WorkflowResult, WorkflowResultStats};
+use bd_log_matcher::matcher::MatchContext;
+use bd_log_primitives::{FieldsRef, Log, LogFields, LogLevel, log_level};
 use bd_proto::protos::logging::payload::LogType;
 use bd_proto::protos::state::scope::StateScope;
 use bd_proto::protos::workflow::workflow::Workflow;
-use bd_state::{Scope, StateChange, string_value};
+use bd_state::{InMemoryStateReader, Scope, StateChange, StateReader, string_value};
 use pretty_assertions::assert_eq;
 use protobuf::Enum as _;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use time::OffsetDateTime;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
@@ -33,11 +35,12 @@ const START: OffsetDateTime = datetime!(2023-01-01 00:00 UTC);
 // Step
 //
 
-pub(super) struct Step<'a> {
+pub struct Step<'a> {
   log: TestLog,
   roll: u32,
   expected: Option<&'a [&'a str]>,
   input: Input<'a>,
+  session_check: Option<fn(&AnnotatedWorkflow, &WorkflowResult<'_>)>,
 }
 
 enum Input<'a> {
@@ -46,17 +49,42 @@ enum Input<'a> {
   Injected(&'a str),
 }
 
-pub(super) fn log<'a>(message: &str, ms: i64) -> Step<'a> {
-  let now = START + ms.milliseconds();
+pub fn log<'a>(message: &str, ms: i64) -> Step<'a> {
+  log_at(message, START + ms.milliseconds())
+}
+
+pub fn log_at<'a>(message: &str, now: OffsetDateTime) -> Step<'a> {
   Step {
     log: TestLog::new(message).with_occurred_at(now).with_now(now),
     roll: 0,
     expected: Some(&[]),
     input: Input::Log,
+    session_check: None,
   }
 }
 
 impl<'a> Step<'a> {
+  fn event(&self) -> Value {
+    let log = &self.log;
+    json!({
+      "message": log.message,
+      "fields": log.tags,
+      "nowMs": log.now.unix_timestamp_nanos() / 1_000_000,
+      "occurredAtMs": log.occurred_at.unix_timestamp_nanos() / 1_000_000,
+      "sampledRoll": self.roll,
+      "level": match log.log_level {
+        log_level::TRACE => "trace",
+        log_level::DEBUG => "debug",
+        log_level::INFO => "info",
+        log_level::WARNING => "warning",
+        log_level::ERROR => "error",
+        log_level::CRITICAL => "critical",
+        _ => panic!("unsupported fixture log level"),
+      },
+      "logType": log.log_type.value(),
+    })
+  }
+
   pub fn expect(mut self, actions: &'a [&'a str]) -> Self {
     self.expected = Some(actions);
     self
@@ -84,6 +112,12 @@ impl<'a> Step<'a> {
 
   pub fn session(mut self, id: &str) -> Self {
     self.log = self.log.with_session(id);
+    self
+  }
+
+  // Check native state between the session transition and the first ordinary log.
+  pub fn check_session_start(mut self, check: fn(&AnnotatedWorkflow, &WorkflowResult<'_>)) -> Self {
+    self.session_check = Some(check);
     self
   }
 
@@ -128,101 +162,238 @@ pub(super) fn run_case_with_kind<'a>(
   proto: Workflow,
   steps: impl IntoIterator<Item = Step<'a>>,
 ) -> Vec<Observation> {
-  let mut workflow =
-    AnnotatedWorkflow::new(Config::new(proto.clone(), WorkflowDebugMode::None).unwrap());
-  let mut session = None;
-  let mut flags = BTreeMap::new();
-  let mut pending = BTreeMap::<String, Log>::new();
-  let mut events = Vec::new();
+  let mut case = WorkflowCase::new(proto);
   let mut observations = Vec::new();
-  for (index, step) in steps.into_iter().enumerate() {
-    let log = step.log;
-    let now = log.now;
-    let message = log.message.clone();
-    let mut event = json!({
-      "message": message,
-      "fields": log.tags,
-      "nowMs": now.unix_timestamp_nanos() / 1_000_000,
-      "occurredAtMs": log.occurred_at.unix_timestamp_nanos() / 1_000_000,
-      "sampledRoll": step.roll,
-      "level": match log.log_level {
-        log_level::TRACE => "trace",
-        log_level::DEBUG => "debug",
-        log_level::INFO => "info",
-        log_level::WARNING => "warning",
-        log_level::ERROR => "error",
-        log_level::CRITICAL => "critical",
-        _ => panic!("unsupported fixture log level"),
-      },
-      "logType": log.log_type.value(),
+  for step in steps {
+    let message = step.log.message.clone();
+    let result = case.run(step);
+    observations.push(Observation {
+      message,
+      actions: result.actions,
+      stats: result.native.stats,
+      generated_logs: result.generated_logs,
+      runs: result.runs,
+      tracing_active: result.tracing_active,
     });
-    let mut actions = Vec::new();
-    if let Some(id) = &log.session {
-      event["sessionId"] = json!(id);
-      if session.as_ref() != Some(id) {
-        workflow.workflow.remove_all_runs();
-        let start = workflow.process_session_start(log.clone());
-        actions.extend(action_names(&start));
-        assert!(start.logs_to_inject.is_empty());
-        session = Some(id.clone());
-      }
-    }
-    let result = match step.input {
-      Input::Log => workflow.process_log_with_roll(log, step.roll),
-      Input::FeatureFlag(key, value) => {
-        event["stateChange"] =
-          json!({"scope":StateScope::FEATURE_FLAG.value(), "key":key, "value":value});
-        let change = match (flags.remove(key), value) {
-          (None, Some(next)) => {
-            StateChange::inserted(Scope::FeatureFlagExposure, key, string_value(next), now)
-          },
-          (Some(old), Some(next)) => StateChange::updated(
-            Scope::FeatureFlagExposure,
-            key,
-            string_value(old),
-            string_value(next),
-            now,
-          ),
-          (Some(old), None) => {
-            StateChange::removed(Scope::FeatureFlagExposure, key, string_value(old), now)
-          },
-          (None, None) => panic!("cannot remove absent flag {key}"),
-        };
-        if let Some(next) = value {
-          flags.insert(key, next);
-        }
-        workflow.process_state_change(&change)
-      },
-      Input::Injected(id) => {
-        // Reinject the real output with its matching-only identity, as the logger does.
-        let mut injected = pending
-          .remove(id)
-          .expect("previous step generated this log");
-        assert_eq!(injected.message.as_str(), Some(message.as_str()));
-        injected.occurred_at = log.occurred_at;
-        injected.session_id = log.session.unwrap_or_else(|| "foo".into()).into();
-        event["generatedLogId"] = json!(id);
-        event["fields"] = json!(log_fields(&injected));
-        event["logType"] = json!(injected.log_type.value());
-        workflow.process_injected_log(&injected, now)
-      },
-    };
-    actions.extend(action_names(&result));
-    if let Some(expected) = step.expected {
-      assert_eq!(actions, expected, "step {index}: {message}");
-    }
-    let generated_logs = generated_logs(&result);
-    pending = result
+    case.pending = result
+      .native
       .logs_to_inject
       .into_iter()
       .map(|(id, log)| (id.to_owned(), log))
       .collect();
-    let stats = result.stats;
-    let runs: Vec<_> = (0 .. workflow.runs().len())
-      .map(|i| workflow.traversals_state_list(i))
+  }
+  case.export(kind);
+  observations
+}
+
+// Only the full engine knows when a streaming flush has finished and where it routed a log.
+#[derive(Default)]
+pub struct EngineEffects {
+  pub buffer_ids: Vec<String>,
+  pub streamed: bool,
+  pub tracing_active: Option<bool>,
+}
+
+struct StepResult<'a> {
+  native: WorkflowResult<'a>,
+  actions: Vec<String>,
+  runs: Vec<Vec<String>>,
+  tracing_active: bool,
+  generated_logs: Vec<Value>,
+}
+
+/// The incremental form of `run_case`. Keep native assertions on the original result and
+/// workflow between steps, and export the same execution after the last assertion.
+pub struct WorkflowCase {
+  proto: Workflow,
+  native: AnnotatedWorkflow,
+  session: Option<String>,
+  pending_session_start: bool,
+  flags: BTreeMap<String, String>,
+  pending: BTreeMap<String, Log>,
+  events: Vec<Value>,
+}
+
+impl Deref for WorkflowCase {
+  type Target = AnnotatedWorkflow;
+  fn deref(&self) -> &Self::Target {
+    &self.native
+  }
+}
+
+impl WorkflowCase {
+  pub fn new(proto: Workflow) -> Self {
+    Self {
+      native: AnnotatedWorkflow::new(Config::new(proto.clone(), WorkflowDebugMode::None).unwrap()),
+      proto,
+      session: None,
+      pending_session_start: false,
+      flags: BTreeMap::new(),
+      pending: BTreeMap::new(),
+      events: Vec::new(),
+    }
+  }
+
+  pub fn step(&mut self, step: Step<'_>) -> WorkflowResult<'_> {
+    self.run(step).native
+  }
+
+  fn run(&mut self, step: Step<'_>) -> StepResult<'_> {
+    self
+      .advance(step, |_, _, _| ((), EngineEffects::default()))
+      .0
+  }
+
+  fn update_flag(&mut self, key: &str, value: Option<&str>, now: OffsetDateTime) -> StateChange {
+    let change = match (self.flags.remove(key), value) {
+      (None, Some(next)) => {
+        StateChange::inserted(Scope::FeatureFlagExposure, key, string_value(next), now)
+      },
+      (Some(old), Some(next)) => StateChange::updated(
+        Scope::FeatureFlagExposure,
+        key,
+        string_value(old),
+        string_value(next),
+        now,
+      ),
+      (Some(old), None) => {
+        StateChange::removed(Scope::FeatureFlagExposure, key, string_value(old), now)
+      },
+      (None, None) => panic!("cannot remove absent flag {key}"),
+    };
+    if let Some(next) = value {
+      self.flags.insert(key.to_owned(), next.to_owned());
+    }
+    change
+  }
+
+  // Full-engine tests feed the exact same event to the engine (including the original
+  // persistence, collector and buffer assertions). The workflow supplies pre-aggregation
+  // actions, which are no longer available on the engine result.
+  pub fn step_with_engine<T>(
+    &mut self,
+    step: Step<'_>,
+    process: impl FnOnce(WorkflowEvent<'_>, &dyn StateReader, OffsetDateTime) -> (T, EngineEffects),
+  ) -> T {
+    self.advance(step, process).1
+  }
+
+  fn advance<T>(
+    &mut self,
+    step: Step<'_>,
+    process: impl FnOnce(WorkflowEvent<'_>, &dyn StateReader, OffsetDateTime) -> (T, EngineEffects),
+  ) -> (StepResult<'_>, T) {
+    let index = self.events.len();
+    let mut event = step.event();
+    let log = step.log;
+    let now = log.now;
+    let message = log.message.clone();
+    let session_id = log.session.as_deref().unwrap_or("conformance").to_owned();
+    if log.session.is_some() {
+      event["sessionId"] = json!(session_id);
+    }
+    if self.session.as_ref() != Some(&session_id) {
+      self.native.workflow.remove_all_runs();
+      self.session = Some(session_id.clone());
+      // Plain workflow tests send only the requested event. An implicit SessionStart
+      // would consume the first event's StartOrReset debug marker.
+      self.pending_session_start = log.session.is_some();
+    }
+    let concrete_log;
+    let change;
+    let fields;
+    let matching_fields = LogFields::new();
+    let input = match step.input {
+      Input::Log => {
+        concrete_log = log.into_log();
+        WorkflowEvent::Log(&concrete_log)
+      },
+      Input::FeatureFlag(key, value) => {
+        event["stateChange"] =
+          json!({"scope":StateScope::FEATURE_FLAG.value(), "key":key, "value":value});
+        change = self.update_flag(key, value, now);
+        fields = bd_test_helpers::workflow::make_tags(log.tags);
+        WorkflowEvent::StateChange(
+          &change,
+          FieldsRef::new(&fields, &matching_fields),
+          &session_id,
+        )
+      },
+      Input::Injected(id) => {
+        // Reinject the real output with its matching-only identity, as the logger does.
+        let mut injected = self
+          .pending
+          .remove(id)
+          .expect("previous step generated this log");
+        assert_eq!(injected.message.as_str(), Some(message.as_str()));
+        injected.occurred_at = log.occurred_at;
+        injected.session_id = session_id.into();
+        event["generatedLogId"] = json!(id);
+        event["fields"] = json!(log_fields(&injected));
+        event["logType"] = json!(injected.log_type.value());
+        concrete_log = injected;
+        WorkflowEvent::Log(&concrete_log)
+      },
+    };
+    let mut reader = InMemoryStateReader::new();
+    for (key, value) in &self.flags {
+      reader.insert(Scope::FeatureFlagExposure, key, string_value(value));
+    }
+    let native = &mut self.native;
+    let mut actions = Vec::new();
+    if let WorkflowEvent::Log(first) = input
+      && self.pending_session_start
+    {
+      self.pending_session_start = false;
+      let start = native.workflow.process_event(
+        &native.config,
+        WorkflowEvent::SessionStart(first),
+        &reader,
+        now,
+        0,
+        MatchContext::default(),
+        &mut native.command_last_started_at_ns,
+      );
+      if let Some(check) = step.session_check {
+        check(native, &start);
+      }
+      actions.extend(action_names(&start));
+      assert!(start.logs_to_inject.is_empty());
+    } else {
+      assert!(
+        step.session_check.is_none(),
+        "expected a new session on step {index}"
+      );
+    }
+    let (output, engine) = process(input, &reader, now);
+    if engine.streamed {
+      actions.push("stream".to_owned());
+    }
+    if !engine.buffer_ids.is_empty() {
+      event["bufferIds"] = json!(engine.buffer_ids);
+    }
+    let result = native.workflow.process_event(
+      &native.config,
+      input,
+      &reader,
+      now,
+      step.roll,
+      MatchContext::default(),
+      &mut native.command_last_started_at_ns,
+    );
+    actions.extend(action_names(&result));
+    if let Some(expected) = step.expected {
+      assert_eq!(actions, expected, "step {index}: {message}");
+    }
+    let runs: Vec<_> = (0 .. native.runs().len())
+      .map(|i| native.traversals_state_list(i))
       .collect();
-    let tracing_active = workflow.runs().iter().any(Run::tracing_active);
-    let saved_fields: Vec<Vec<BTreeMap<_, _>>> = workflow
+    // On the terminating event the run has gone away, but its streaming flush holds the lease.
+    let tracing_active = engine.tracing_active.unwrap_or_else(|| {
+      native.runs().iter().any(Run::tracing_active)
+        || !result.tracing_carryover_flush_action_ids.is_empty()
+    });
+    let saved_fields: Vec<Vec<BTreeMap<_, _>>> = native
       .runs()
       .iter()
       .map(|run| {
@@ -237,28 +408,42 @@ pub(super) fn run_case_with_kind<'a>(
     event["runs"] = json!(runs);
     event["savedFields"] = json!(saved_fields);
     event["tracingActive"] = json!(tracing_active);
+    let generated_logs = generated_logs(&result);
     event["generatedLogs"] = json!(generated_logs);
-    events.push(event);
-    observations.push(Observation {
-      message,
-      actions,
-      runs,
-      stats,
-      tracing_active,
-      generated_logs,
-    });
+    self.events.push(event);
+    (
+      StepResult {
+        native: result,
+        actions,
+        generated_logs,
+        tracing_active,
+        runs,
+      },
+      output,
+    )
   }
-  assert_ne!(events, [] as [Value; 0]);
-  let id = proto.id.clone();
-  fixture::export_workflow(
-    &id,
-    kind,
+
+  pub fn finish(self) {
+    self.export("workflow");
+  }
+
+  fn export(self, kind: &str) {
+    let id = self.proto.id.clone();
+    fixture::export_workflow(&id, kind, self.payload());
+  }
+
+  pub async fn finish_engine(self) {
+    let id = self.proto.id.clone();
+    fixture::export_engine(&id, "workflow", self.payload()).await;
+  }
+
+  fn payload(self) -> Value {
+    assert_ne!(self.events, [] as [Value; 0]);
     json!({
-      "workflowBytesBase64": fixture::encode(vec![proto]),
-      "events": events,
-    }),
-  );
-  observations
+      "workflowBytesBase64": fixture::encode(vec![self.proto]),
+      "events": self.events,
+    })
+  }
 }
 
 fn log_fields(log: &Log) -> BTreeMap<&str, Option<&str>> {
@@ -280,6 +465,7 @@ fn action_names(result: &WorkflowResult<'_>) -> Vec<String> {
         };
         format!("metric:{}:{value}", metric.id)
       },
+      TriggeredAction::FlushBuffers(_) => "capture".to_owned(),
       TriggeredAction::StartTracing => "startTracing".to_string(),
       _ => panic!("unexpected fixture action"),
     })

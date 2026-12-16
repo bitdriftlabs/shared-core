@@ -1,29 +1,42 @@
 # Workflow conformance tests
 
-Use [run_case](src/workflow_case.rs) in [workflow_test.rs](src/workflow_test.rs) for deterministic workflows that another SDK can replay. The same Rust test checks the expected actions and can export what the engine actually did.
+Write the scenario once in Rust. The [shared runner](src/workflow_case.rs) checks native assertions and can export the workflow protobuf, inputs and observed behavior for replay by other SDKs. Use a stable, unique workflow ID for each scenario, including each variant of a parameterized test.
 
-For example, `counted_workflow` builds the workflow once and exercises it with these steps.
+## Choosing a runner
+
+Use `run_case` for a sequence with action expectations. Times are millisecond offsets from a fixed clock. Each step expects no actions by default. Use `.observe()` when the test checks the raw result or invariants across a generated sequence.
 
 ```rust
 run_case(
   proto,
   [
-    log("foo", 0),
-    log("foo", 100).expect(&["metric:hits:1"]),
-    log("bar", 200).expect(&["metric:done:1"]),
+    log("enter", 0),
+    log("next", 1).expect(&["metric:immediate:1"]),
   ],
 );
 ```
 
-Times are millisecond offsets from a fixed clock. A step expects no actions unless you specify them. For generated input sequences, use `.observe()` and assert invariants on the returned observations. You can also check native statistics and run states there.
+Use `WorkflowCase` when you need to inspect the native result between steps. For example, [timeout_no_parallel_match](src/workflow_test.rs) checks the complete Rust result, including debug transitions, and the active runs. Call `finish()` after the last assertion.
 
-To export all participating tests, run this from the shared-core root.
+```rust
+let mut workflow = WorkflowCase::new(proto);
+let result = workflow.step(log("foo", 0).observe());
+assert_eq!(result.stats.matched_logs_count, 1);
+assert_active_runs!(workflow; "B");
+workflow.finish();
+```
+
+For a single-workflow engine test, use `setup.make_case_engine(&case).await`, `engine.step(&mut case, log(...))` and `case.finish_engine().await`. Keep the case alive across engine restarts. The runner sends the same event and state reader to the full engine and a continuous workflow. The workflow supplies actions before metric aggregation, runs, saved fields and generated logs. The engine supplies buffer routing and tracing status. Keep native assertions on collectors, persisted data and engine results in the test. See [workflow_matches_after_restart](src/engine_test.rs) and [state_change_with_timestamp_extraction](src/engine_state_change_test.rs).
+
+Use [export_engine](src/fixture.rs) for scenarios that need their own replay format, such as command completion or configuration changes. Tests of implementation details such as corrupt files or invalid configurations can stay native-only.
+
+## Exporting fixtures
+
+Run from the shared-core root with a fresh directory. Duplicate IDs fail the test.
 
 ```sh
 export WORKFLOW_FIXTURE_DIR="$(mktemp -d)"
 cargo test --locked -p bd-workflows --lib
 ```
 
-Use a fresh directory for each run. Duplicate IDs fail the test. Each JSON file carries an ID, test name, and case kind. Ordinary workflow cases use the workflow ID and include the encoded configuration and per-event results. Engine tests with other inputs, such as command completion or configuration changes, can use [export_engine](src/fixture.rs) with an appropriate kind. Only introduce a new kind when existing replay handlers cannot express the case.
-
-Without `WORKFLOW_FIXTURE_DIR`, the same Rust assertions run without writing files. Native-only tests that do not use the helpers stay local to Rust.
+Each JSON file identifies the case, Rust test and replay kind. Without `WORKFLOW_FIXTURE_DIR`, the same native assertions run without writing files.

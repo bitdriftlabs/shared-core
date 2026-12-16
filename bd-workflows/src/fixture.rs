@@ -59,10 +59,11 @@ pub fn export_workflow(id: &str, kind: &str, fixture: Value) {
   }
 }
 
-pub async fn export_engine(id: &'static str, kind: &'static str, fixture: Value) {
+pub async fn export_engine(id: &str, kind: &'static str, fixture: Value) {
   if let Some(dir) = std::env::var_os("WORKFLOW_FIXTURE_DIR") {
     let source = source();
-    task::spawn_blocking(move || write(Path::new(&dir), id, kind, source, fixture))
+    let id = id.to_owned();
+    task::spawn_blocking(move || write(Path::new(&dir), &id, kind, source, fixture))
       .await
       .unwrap();
   }

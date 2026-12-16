@@ -6,9 +6,9 @@
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
 #[path = "./workflow_case.rs"]
-mod workflow_case;
+pub mod workflow_case;
 
-use self::workflow_case::{Step, log, run_case, run_case_with_kind};
+use self::workflow_case::{Step, WorkflowCase, log, run_case, run_case_with_kind};
 use crate::config::{
   ActionEmitMetric,
   ActionFlushBuffers,
@@ -137,7 +137,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::vec;
-use time::OffsetDateTime;
 use time::ext::NumericalDuration;
 use time::macros::datetime;
 use transition_extension::sankey_diagram_value_extraction::Value_type;
@@ -165,32 +164,6 @@ fn generated_steps<'a>(messages: &[&'a str], prefix: &[&'a str], count: usize) -
       log(message, now_ms).occurred(occurred_ms).observe()
     })
     .collect()
-}
-
-#[test]
-fn counted_workflow() {
-  let a = state("A");
-  let b = state("B");
-  let c = state("C");
-  let a = a.declare_transition_with_actions(
-    &b,
-    rule!(message_equals("foo"); times 2),
-    &[make_emit_counter_action("hits", metric_value(1), vec![])],
-  );
-  let b = b.declare_transition_with_actions(
-    &c,
-    rule!(message_equals("bar")),
-    &[make_emit_counter_action("done", metric_value(1), vec![])],
-  );
-  let proto = WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build();
-  run_case(
-    proto,
-    [
-      log("foo", 0),
-      log("foo", 100).expect(&["metric:hits:1"]),
-      log("bar", 200).expect(&["metric:done:1"]),
-    ],
-  );
 }
 
 #[test]
@@ -269,27 +242,6 @@ fn special_log_tag_workflow() {
 }
 
 #[test]
-fn timeout_workflow() {
-  let a = state("A");
-  let b = state("B");
-  let c = state("C");
-  let a = a.declare_transition(&b, rule!(message_equals("foo")));
-  let b = b.with_timeout(
-    &c,
-    1.seconds(),
-    &[make_emit_counter_action("expired", metric_value(1), vec![])],
-  );
-  let proto = WorkflowBuilder::new("native-timeout", &[&a, &b, &c]).build();
-  run_case(
-    proto,
-    [
-      log("foo", 0),
-      log("noise", 1000).expect(&["metric:expired:1"]),
-    ],
-  );
-}
-
-#[test]
 fn zero_state_timeout_fires_on_next_log() {
   let a = state("A");
   let b = state("B");
@@ -321,35 +273,6 @@ fn zero_state_timeout_fires_on_next_log() {
 }
 
 #[test]
-fn duration_limit_workflow() {
-  let c = state("C");
-  let b = state("B").declare_transition_with_actions(
-    &c,
-    rule!(message_equals("finish")),
-    &[make_emit_counter_action(
-      "completed",
-      metric_value(1),
-      vec![],
-    )],
-  );
-  let a = state("A").declare_transition(&b, rule!(message_equals("start")));
-  let proto = WorkflowBuilder::new("native-duration-limit", &[&a, &b, &c])
-    .with_duration_limit(1.seconds())
-    .build();
-  run_case(
-    proto,
-    [
-      log("start", 0),
-      log("finish", 1000).expect(&["metric:completed:1"]),
-      log("start", 2000),
-      log("finish", 3001),
-      log("start", 4000),
-      log("finish", 4500).expect(&["metric:completed:1"]),
-    ],
-  );
-}
-
-#[test]
 fn matched_log_limit_workflow() {
   let c = state("C");
   let b = state("B").declare_transition_with_actions(
@@ -376,30 +299,6 @@ fn matched_log_limit_workflow() {
       log("finish", 100),
       log("start", 200).expect(&["metric:started:1"]),
       log("finish", 300),
-    ],
-  );
-}
-
-#[test]
-fn parallel_workflow() {
-  let a = state("A");
-  let b = state("B");
-  let c = state("C");
-  let a = a.declare_transition(&b, rule!(message_equals("start")));
-  let b = b.declare_transition_with_actions(
-    &c,
-    rule!(message_equals("hit")),
-    &[make_emit_counter_action("hits", metric_value(1), vec![])],
-  );
-  let proto = WorkflowBuilder::new("native-parallel", &[&a, &b, &c])
-    .with_parallel_execution(Some(3))
-    .build();
-  run_case(
-    proto,
-    [
-      log("start", 0),
-      log("start", 100),
-      log("hit", 200).expect(&["metric:hits:1", "metric:hits:1"]),
     ],
   );
 }
@@ -799,35 +698,6 @@ fn default_string_value_workflow() {
 }
 
 #[test]
-fn new_session_workflow() {
-  let c = state("C");
-  let b = state("B").declare_transition_with_actions(
-    &c,
-    rule!(message_equals("foo")),
-    &[make_emit_counter_action("log", metric_value(1), vec![])],
-  );
-  let a = state("A").declare_transition_with_actions(
-    &b,
-    make_on_new_session_rule(),
-    &[make_emit_counter_action("session", metric_value(1), vec![])],
-  );
-  let proto = WorkflowBuilder::new("native-new-session", &[&a, &b, &c]).build();
-  run_case(
-    proto,
-    [
-      log("foo", 0)
-        .session("session-1")
-        .expect(&["metric:session:1", "metric:log:1"]),
-      log("foo", 100).session("session-1"),
-      log("foo", 200)
-        .session("session-2")
-        .expect(&["metric:session:1", "metric:log:1"]),
-      log("other", 300).session("session-2"),
-    ],
-  );
-}
-
-#[test]
 fn state_change_workflow() {
   let b = state("B");
   let a = state("A").declare_transition_with_actions(
@@ -963,27 +833,6 @@ fn generated_log_chain_workflow() {
 }
 
 #[test]
-fn tracing_workflow() {
-  let c = state("C");
-  let b = state("B").declare_transition(&c, rule!(message_equals("finish")));
-  let a = state("A").declare_transition_with_actions(
-    &b,
-    rule!(message_equals("start")),
-    &[make_start_tracing_action()],
-  );
-  let proto = WorkflowBuilder::new("native-tracing", &[&a, &b, &c]).build();
-  run_case(
-    proto,
-    [
-      log("start", 0).expect(&["startTracing"]),
-      log("unrelated", 100),
-      log("finish", 200),
-      log("start", 300).expect(&["startTracing"]),
-    ],
-  );
-}
-
-#[test]
 fn separate_clock_workflow() {
   let a = state("A");
   let b = state("B");
@@ -1072,76 +921,6 @@ fn long_branch_loop_workflow() {
   assert_eq!(
     seen,
     BTreeSet::from(["metric:repeated:1", "metric:finished:1"])
-  );
-}
-
-#[test]
-fn exclusive_reset_workflow() {
-  let a = state("A");
-  let b = state("B");
-  let c = state("C");
-  let a = a.declare_transition_with_actions(
-    &b,
-    rule!(message_equals("start")),
-    &[make_emit_counter_action("started", metric_value(1), vec![])],
-  );
-  let b = b.declare_transition_with_actions(
-    &c,
-    rule!(message_equals("finish")),
-    &[make_emit_counter_action(
-      "finished",
-      metric_value(1),
-      vec![],
-    )],
-  );
-  let proto = WorkflowBuilder::new("native-exclusive-reset", &[&a, &b, &c]).build();
-  run_case(
-    proto,
-    [
-      log("start", 0).expect(&["metric:started:1"]),
-      log("start", 100).expect(&["metric:started:1"]),
-      log("finish", 200).expect(&["metric:finished:1"]),
-    ],
-  );
-}
-
-#[test]
-fn saved_run_signature_workflow() {
-  let mut a = state("A");
-  let mut b = state("B");
-  let mut c = state("C");
-  let d = state("D");
-  a = a.declare_transition_with_extractions(
-    &b,
-    rule!(message_equals("start")),
-    &[make_save_field_extraction("saved_user", "user")],
-  );
-  b = b.declare_transition(&c, rule!(message_equals("finish")));
-  c = c.declare_transition_with_actions(
-    &d,
-    rule!(message_equals("done")),
-    &[make_emit_counter_action(
-      "completed",
-      metric_value(1),
-      vec![],
-    )],
-  );
-  let proto = WorkflowBuilder::new("native-saved-signature", &[&a, &b, &c, &d])
-    .with_parallel_execution(Some(3))
-    .build();
-  run_case(
-    proto,
-    [
-      log("start", 0).field("user", "u1"),
-      log("noop", 100),
-      log("finish", 200),
-      log("start", 300).field("user", "u2"),
-      log("noop", 400),
-      log("finish", 500),
-      log("start", 600).field("user", "u3"),
-      log("start", 700).field("user", "u1"),
-      log("done", 800).expect(&["metric:completed:1"]),
-    ],
   );
 }
 
@@ -2018,35 +1797,10 @@ impl AnnotatedWorkflow {
   }
 
   fn process_log(&mut self, log: TestLog) -> WorkflowResult<'_> {
-    self.process_log_with_roll(log, 0)
-  }
-
-  fn process_log_with_roll(&mut self, log: TestLog, sampled_roll: u32) -> WorkflowResult<'_> {
+    let now = log.now;
     self.workflow.process_event(
       &self.config,
-      WorkflowEvent::Log(&bd_log_primitives::Log {
-        log_type: log.log_type,
-        log_level: log.log_level,
-        message: LogMessage::String(log.message),
-        session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
-        occurred_at: log.occurred_at,
-        fields: bd_test_helpers::workflow::make_tags(log.tags),
-        matching_fields: LogFields::new(),
-        command_attachment: None,
-        capture_session: None,
-      }),
-      &bd_state::InMemoryStateReader::default(),
-      log.now,
-      sampled_roll,
-      bd_log_matcher::matcher::MatchContext::default(),
-      &mut self.command_last_started_at_ns,
-    )
-  }
-
-  fn process_injected_log(&mut self, log: &Log, now: OffsetDateTime) -> WorkflowResult<'_> {
-    self.workflow.process_event(
-      &self.config,
-      WorkflowEvent::Log(log),
+      WorkflowEvent::Log(&log.into_log()),
       &InMemoryStateReader::default(),
       now,
       0,
@@ -2054,44 +1808,24 @@ impl AnnotatedWorkflow {
       &mut self.command_last_started_at_ns,
     )
   }
+}
 
-  fn process_session_start(&mut self, log: TestLog) -> WorkflowResult<'_> {
-    self.workflow.process_event(
-      &self.config,
-      WorkflowEvent::SessionStart(&bd_log_primitives::Log {
-        log_type: log.log_type,
-        log_level: log.log_level,
-        message: LogMessage::String(log.message),
-        session_id: log.session.unwrap_or_else(|| "foo".to_string()).into(),
-        occurred_at: log.occurred_at,
-        fields: bd_test_helpers::workflow::make_tags(log.tags),
-        matching_fields: LogFields::new(),
-        command_attachment: None,
-        capture_session: None,
-      }),
-      &bd_state::InMemoryStateReader::default(),
-      log.now,
-      0,
-      bd_log_matcher::matcher::MatchContext::default(),
-      &mut self.command_last_started_at_ns,
-    )
-  }
-
-  fn process_state_change(&mut self, change: &StateChange) -> WorkflowResult<'_> {
-    let fields = LogFields::new();
-    self.workflow.process_event(
-      &self.config,
-      WorkflowEvent::StateChange(
-        change,
-        bd_log_primitives::FieldsRef::new(&fields, &fields),
-        "conformance",
-      ),
-      &bd_state::InMemoryStateReader::default(),
-      change.timestamp,
-      0,
-      bd_log_matcher::matcher::MatchContext::default(),
-      &mut self.command_last_started_at_ns,
-    )
+impl TestLog {
+  fn into_log(self) -> Log {
+    Log {
+      log_type: self.log_type,
+      log_level: self.log_level,
+      message: LogMessage::String(self.message),
+      session_id: self
+        .session
+        .unwrap_or_else(|| "conformance".to_string())
+        .into(),
+      occurred_at: self.occurred_at,
+      fields: bd_test_helpers::workflow::make_tags(self.tags),
+      matching_fields: LogFields::new(),
+      command_attachment: None,
+      capture_session: None,
+    }
   }
 }
 
@@ -2276,11 +2010,11 @@ fn timeout_no_parallel_match() {
     )],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("native-timeout", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
   // Advance to the timeout.
-  let result = workflow.process_log(TestLog::new("foo").with_now(datetime!(2023-01-01 00:00 UTC)));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -2313,8 +2047,7 @@ fn timeout_no_parallel_match() {
   assert_active_runs!(workflow; "B");
 
   // Some other random log should timeout and leave the initial state run.
-  let result =
-    workflow.process_log(TestLog::new("bar").with_now(datetime!(2023-01-01 00:00:01 UTC)));
+  let result = workflow.step(log("bar", 1000).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -2344,8 +2077,7 @@ fn timeout_no_parallel_match() {
   assert_active_runs!(workflow; "A");
 
   // Start the timeout again.
-  let result =
-    workflow.process_log(TestLog::new("foo").with_now(datetime!(2023-01-01 00:00:02 UTC)));
+  let result = workflow.step(log("foo", 2000).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -2375,8 +2107,7 @@ fn timeout_no_parallel_match() {
   assert_active_runs!(workflow; "B");
 
   // Reset the workflow which will advance the initial state run and remove the other run.
-  let result =
-    workflow.process_log(TestLog::new("foo").with_now(datetime!(2023-01-01 00:00:02 UTC)));
+  let result = workflow.step(log("foo", 2000).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -2404,6 +2135,7 @@ fn timeout_no_parallel_match() {
     }
   );
   assert_active_runs!(workflow; "B");
+  workflow.finish();
 }
 
 #[test]
@@ -2415,137 +2147,121 @@ fn parallel_execution_resets_oldest_run_when_max_active_runs_reached() {
   let a = a.declare_transition(&b, rule!(message_equals("start")));
   b = b.declare_transition(&c, rule!(message_equals("finish")));
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c])
+  let proto = WorkflowBuilder::new("parallel-reset-oldest", &[&a, &b, &c])
     .with_parallel_execution(Some(3))
-    .make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+    .build();
+  let mut workflow = WorkflowCase::new(proto);
 
-  workflow.process_log(TestLog::new("start"));
+  workflow.step(log("start", 0));
   assert_active_runs!(workflow; "B");
 
-  workflow.process_log(TestLog::new("start"));
+  workflow.step(log("start", 100));
   assert_active_runs!(workflow; "B", "B");
 
-  workflow.process_log(TestLog::new("start"));
+  workflow.step(log("start", 200));
   assert_active_runs!(workflow; "B", "B", "B");
 
   // Max active runs is reached and there is no initial run, so the oldest run is reset
   // and replaced by a fresh initial run.
-  workflow.process_log(TestLog::new("noop"));
+  workflow.step(log("noop", 300));
   assert_active_runs!(workflow; "A", "B", "B");
+  workflow.finish();
+}
+
+fn saved_run_case(id: &str) -> WorkflowCase {
+  let mut a = state("A");
+  let mut b = state("B");
+  let mut c = state("C");
+  let d = state("D");
+  a = a.declare_transition_with_extractions(
+    &b,
+    rule!(message_equals("start")),
+    &[make_save_field_extraction("saved_user", "user")],
+  );
+  b = b.declare_transition(&c, rule!(message_equals("finish")));
+  c = c.declare_transition_with_actions(
+    &d,
+    rule!(message_equals("done")),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
+  WorkflowCase::new(
+    WorkflowBuilder::new(id, &[&a, &b, &c, &d])
+      .with_parallel_execution(Some(3))
+      .build(),
+  )
 }
 
 #[test]
 fn parallel_execution_replaces_existing_run_with_same_save_field_signature() {
-  let mut a = state("A");
-  let mut b = state("B");
-  let mut c = state("C");
-  let d = state("D");
-
-  a = a.declare_transition_with_extractions(
-    &b,
-    rule!(message_equals("start")),
-    &[make_save_field_extraction("saved_user", "user")],
-  );
-  b = b.declare_transition(&c, rule!(message_equals("finish")));
-  c = c.declare_transition(&d, rule!(message_equals("done")));
-
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d])
-    .with_parallel_execution(Some(3))
-    .make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let mut workflow = saved_run_case("replace-same-signature");
 
   // Create the initial active run with signature user=u1.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u1" }));
+  workflow.step(log("start", 0).field("user", "u1"));
   assert_active_runs!(workflow; "B");
 
   // Create an initial run, then advance the existing run so we can verify replacement resets it.
-  workflow.process_log(TestLog::new("noop"));
+  workflow.step(log("noop", 100));
   assert_active_runs!(workflow; "A", "B");
 
-  workflow.process_log(TestLog::new("finish"));
+  workflow.step(log("finish", 200));
   assert_active_runs!(workflow; "A", "C");
 
   // Matching the same SaveField signature should replace the existing run instead of creating
   // another independent run.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u1" }));
+  workflow.step(log("start", 300).field("user", "u1"));
   assert_active_runs!(workflow; "B");
+  workflow.finish();
 }
 
 #[test]
 fn parallel_execution_keeps_distinct_runs_for_different_save_field_signatures() {
-  let mut a = state("A");
-  let mut b = state("B");
-  let mut c = state("C");
-  let d = state("D");
+  let mut workflow = saved_run_case("keep-distinct-signatures");
 
-  a = a.declare_transition_with_extractions(
-    &b,
-    rule!(message_equals("start")),
-    &[make_save_field_extraction("saved_user", "user")],
-  );
-  b = b.declare_transition(&c, rule!(message_equals("finish")));
-  c = c.declare_transition(&d, rule!(message_equals("done")));
-
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d])
-    .with_parallel_execution(Some(3))
-    .make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
-
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u1" }));
-  workflow.process_log(TestLog::new("noop"));
-  workflow.process_log(TestLog::new("finish"));
+  workflow.step(log("start", 0).field("user", "u1"));
+  workflow.step(log("noop", 100));
+  workflow.step(log("finish", 200));
   assert_active_runs!(workflow; "A", "C");
 
   // Different SaveField signatures should remain distinct parallel runs.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u2" }));
+  workflow.step(log("start", 300).field("user", "u2"));
   assert_active_runs!(workflow; "B", "C");
+  workflow.finish();
 }
 
 #[test]
 fn parallel_execution_replaces_matching_run_at_capacity_without_evicting_other_run() {
-  let mut a = state("A");
-  let mut b = state("B");
-  let mut c = state("C");
-  let d = state("D");
-
-  a = a.declare_transition_with_extractions(
-    &b,
-    rule!(message_equals("start")),
-    &[make_save_field_extraction("saved_user", "user")],
-  );
-  b = b.declare_transition(&c, rule!(message_equals("finish")));
-  c = c.declare_transition(&d, rule!(message_equals("done")));
-
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d])
-    .with_parallel_execution(Some(3))
-    .make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let mut workflow = saved_run_case("native-saved-signature");
 
   // Build a run with signature user=u1 and move it to C.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u1" }));
-  workflow.process_log(TestLog::new("noop"));
-  workflow.process_log(TestLog::new("finish"));
+  workflow.step(log("start", 0).field("user", "u1"));
+  workflow.step(log("noop", 100));
+  workflow.step(log("finish", 200));
   assert_active_runs!(workflow; "A", "C");
 
   // Build a second run with signature user=u2 and move it to C.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u2" }));
+  workflow.step(log("start", 300).field("user", "u2"));
   assert_active_runs!(workflow; "B", "C");
 
-  workflow.process_log(TestLog::new("noop"));
+  workflow.step(log("noop", 400));
   assert_active_runs!(workflow; "A", "B", "C");
 
-  workflow.process_log(TestLog::new("finish"));
+  workflow.step(log("finish", 500));
   assert_active_runs!(workflow; "A", "C", "C");
 
   // Move the initial run to B so we are at max capacity with no initial run.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u3" }));
+  workflow.step(log("start", 600).field("user", "u3"));
   assert_active_runs!(workflow; "B", "C", "C");
 
   // At capacity and without an initial run, seeing user=u1 again should replace only the
   // matching run (u1) back to B while preserving the other run (u2) in C.
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u1" }));
+  workflow.step(log("start", 700).field("user", "u1"));
   assert_active_runs!(workflow; "B", "C", "B");
+  workflow.step(log("done", 800).expect(&["metric:completed:1"]));
+  workflow.finish();
 }
 
 #[test]
@@ -2656,10 +2372,10 @@ fn save_field_extracts_from_message_body() {
   );
   b = b.declare_transition(&c, rule!(message_equals("finish")));
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("save-field-extracts-from-message-body", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
-  workflow.process_log(TestLog::new("start"));
+  workflow.step(log("start", 0));
   assert_active_runs!(workflow; "B");
   assert_eq!(
     workflow.workflow.runs()[0].traversals[0]
@@ -2669,6 +2385,7 @@ fn save_field_extracts_from_message_body() {
       .unwrap(),
     "start"
   );
+  workflow.finish();
 }
 
 #[test]
@@ -2687,10 +2404,14 @@ fn save_field_extracts_regex_capture_from_message_body() {
   );
   b = b.declare_transition(&c, rule!(message_equals("finish")));
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new(
+    "save-field-extracts-regex-capture-from-message-body",
+    &[&a, &b, &c],
+  )
+  .build();
+  let mut workflow = WorkflowCase::new(proto);
 
-  workflow.process_log(TestLog::new("uid=u123"));
+  workflow.step(log("uid=u123", 0));
   assert_active_runs!(workflow; "B");
   assert_eq!(
     workflow.workflow.runs()[0].traversals[0]
@@ -2700,6 +2421,7 @@ fn save_field_extracts_regex_capture_from_message_body() {
       .unwrap(),
     "u123"
   );
+  workflow.finish();
 }
 
 #[test]
@@ -2719,10 +2441,14 @@ fn save_field_regex_capture_no_match_does_not_save_value() {
   );
   b = b.declare_transition(&c, rule!(message_equals("finish")));
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new(
+    "save-field-regex-capture-no-match-does-not-save-value",
+    &[&a, &b, &c],
+  )
+  .build();
+  let mut workflow = WorkflowCase::new(proto);
 
-  workflow.process_log(TestLog::new("start").with_tags(labels! { "user" => "u123" }));
+  workflow.step(log("start", 0).field("user", "u123"));
   assert_active_runs!(workflow; "B");
   assert!(
     workflow.workflow.runs()[0].traversals[0]
@@ -2731,6 +2457,7 @@ fn save_field_regex_capture_no_match_does_not_save_value() {
       .get("saved_user")
       .is_none()
   );
+  workflow.finish();
 }
 
 #[test]
@@ -2845,25 +2572,23 @@ fn timeout_not_start() {
       )],
     );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("noninitial-timeout", &[&a, &b, &c, &d]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
   // Does not match, no transition and no timeout.
-  workflow.process_log(TestLog::new("something else"));
+  workflow.step(log("something else", -100));
   assert_active_runs!(workflow; "A");
 
   // Transitions to "B", starts the timeout.
-  workflow.process_log(TestLog::new("foo").with_now(datetime!(2023-01-01 00:00 UTC)));
+  workflow.step(log("foo", 0));
   assert_active_runs!(workflow; "B");
 
   // Does not match, does not progress timeout and does not reset.
-  workflow
-    .process_log(TestLog::new("something else").with_now(datetime!(2023-01-01 00:00:00.1 UTC)));
+  workflow.step(log("something else", 100));
   assert_active_runs!(workflow; "A", "B");
 
   // Now hit the timeout, leaving the initial state run.
-  let result = workflow
-    .process_log(TestLog::new("something else").with_now(datetime!(2023-01-01 00:00:01 UTC)));
+  let result = workflow.step(log("something else", 1000).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -2893,10 +2618,9 @@ fn timeout_not_start() {
   assert_active_runs!(workflow; "A");
 
   // Progress through to make sure not timing out works as expected.
-  workflow.process_log(TestLog::new("foo").with_now(datetime!(2023-01-01 00:00:02 UTC)));
+  workflow.step(log("foo", 2000));
   assert_active_runs!(workflow; "B");
-  let result =
-    workflow.process_log(TestLog::new("bar").with_now(datetime!(2023-01-01 00:00:02.1 UTC)));
+  let result = workflow.step(log("bar", 2100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -2922,6 +2646,7 @@ fn timeout_not_start() {
     }
   );
   assert_active_runs!(workflow; "A");
+  workflow.finish();
 }
 
 #[test]
@@ -2952,25 +2677,26 @@ fn initial_state_run_does_not_have_timeout() {
     )],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto =
+    WorkflowBuilder::new("initial-state-run-does-not-have-timeout", &[&a, &b, &c, &d]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
   // Progress which will move past the initial state timeout.
-  workflow.process_log(TestLog::new("foo").with_now(datetime!(2023-01-01 00:00:02 UTC)));
+  workflow.step(log("foo", 2000));
   assert_active_runs!(workflow; "B");
 
   // This log does not match. It will create an initial state run, however we do not expect this
   // run to have a timeout as there is an active run already.
-  workflow
-    .process_log(TestLog::new("something else").with_now(datetime!(2023-01-01 00:00:02.1 UTC)));
+  workflow.step(log("something else", 2100));
   assert_active_runs!(workflow; "A", "B");
   assert!(workflow.runs()[0].traversals()[0].timeout_unix_ms.is_none());
 
   // This log will complete the active run. At this point we should initialize the timeout on
   // the initial state run.
-  workflow.process_log(TestLog::new("bar").with_now(datetime!(2023-01-01 00:00:02.2 UTC)));
+  workflow.step(log("bar", 2200).expect(&["metric:bar_metric:1"]));
   assert_active_runs!(workflow; "A");
   assert!(workflow.runs()[0].traversals()[0].timeout_unix_ms.is_some());
+  workflow.finish();
 }
 
 #[test]
@@ -2995,24 +2721,23 @@ fn timeout_from_start() {
       )],
     );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("timeout-from-start", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
   // The first log will create the run and set the timeout.
-  workflow.process_log(TestLog::new("something else").with_now(datetime!(2023-01-01 00:00 UTC)));
+  workflow.step(log("something else", 0));
   assert_active_runs!(workflow; "A");
 
   // Some other log will not match, but not be long enough in the future to trigger the timeout.
   // This will make another initial state run without a timeout.
-  workflow.process_log(TestLog::new("blah").with_now(datetime!(2023-01-01 00:00:00.5 UTC)));
+  workflow.step(log("blah", 500));
   assert_active_runs!(workflow; "A", "A");
   assert!(workflow.runs()[0].traversals()[0].timeout_unix_ms.is_none());
   assert!(workflow.runs()[1].traversals()[0].timeout_unix_ms.is_some());
 
   // This will not match but will be far enough in the future to trigger the timeout. This will
   // complete the workflow.
-  let result =
-    workflow.process_log(TestLog::new("blah2").with_now(datetime!(2023-01-01 00:00:01.5 UTC)));
+  let result = workflow.step(log("blah2", 1500).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3041,6 +2766,7 @@ fn timeout_from_start() {
   );
   assert_active_runs!(workflow; "A");
   assert!(workflow.runs()[0].traversals()[0].timeout_unix_ms.is_some());
+  workflow.finish();
 }
 
 #[test]
@@ -3064,12 +2790,13 @@ fn multiple_start_nodes_initial_fork() {
     &[make_flush_buffers_action(&["foo_buffer_id"], None, "foo")],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d, &e]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto =
+    WorkflowBuilder::new("multiple-start-nodes-initial-fork", &[&a, &b, &c, &d, &e]).build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
   // The first log causes a fork since it matches the first two transitions.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3099,7 +2826,7 @@ fn multiple_start_nodes_initial_fork() {
   );
 
   // Seeing the entry condition again resets all the traversals.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3128,7 +2855,7 @@ fn multiple_start_nodes_initial_fork() {
   );
 
   // Finalize one of the forks. Only one of the traversals/forks is completed.
-  let result = workflow.process_log(TestLog::new("E"));
+  let result = workflow.step(log("E", 200).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3153,6 +2880,7 @@ fn multiple_start_nodes_initial_fork() {
       )],
     }
   );
+  workflow.finish();
 }
 
 #[test]
@@ -3176,12 +2904,16 @@ fn multiple_start_nodes_initial_branching() {
     &[make_flush_buffers_action(&["foo_buffer_id"], None, "foo")],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d, &e]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new(
+    "multiple-start-nodes-initial-branching",
+    &[&a, &b, &c, &d, &e],
+  )
+  .build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
   // The first log progresses the workflow towards the "B" state.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3208,7 +2940,7 @@ fn multiple_start_nodes_initial_branching() {
 
   // Seeing the initial log resets the workflow, even if the initial condition is not the same as
   // the one that initiated the workflow run.
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3231,7 +2963,7 @@ fn multiple_start_nodes_initial_branching() {
   );
 
   // Finalize the workflow.
-  let result = workflow.process_log(TestLog::new("E"));
+  let result = workflow.step(log("E", 200).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3256,6 +2988,7 @@ fn multiple_start_nodes_initial_branching() {
       )],
     }
   );
+  workflow.finish();
 }
 
 #[test]
@@ -3282,13 +3015,13 @@ fn basic_exclusive_workflow() {
     &[make_flush_buffers_action(&["bar_buffer_id"], None, "bar")],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("basic-exclusive-workflow", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
   // * A new run is created to ensure that workflow has a run in initial state.
   // * The first run moves from "A" to non-final "B" state.
-  let result = workflow.process_log(TestLog::new("foo").with_tags(labels! { "key" => "value" }));
+  let result = workflow.step(log("foo", 0).field("key", "value").observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3330,7 +3063,7 @@ fn basic_exclusive_workflow() {
 
   // * The first run moves from "B" to final "C" state.
   // * The first run completes.
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3359,11 +3092,12 @@ fn basic_exclusive_workflow() {
   assert!(workflow.is_in_initial_state());
 
   // A new run is created to ensure that a workflow has a run in an initial state.
-  let result = workflow.process_log(TestLog::new("not matching"));
+  let result = workflow.step(log("not matching", 200).observe());
   assert_eq!(result, WorkflowResult::default());
 
   assert_active_runs!(workflow; "A");
   assert!(workflow.is_in_initial_state());
+  workflow.finish();
 }
 
 #[test]
@@ -3380,24 +3114,27 @@ fn on_new_session_transition_advances_workflow() {
     )],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
-
-  let result = workflow.process_session_start(
-    TestLog::new("session-start").with_occurred_at(datetime!(2023-01-01 00:00:00 UTC)),
+  let proto = WorkflowBuilder::new("session-start-transition", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
+  workflow.step(
+    log("session-start", 0)
+      .session("s1")
+      .expect(&["metric:session_start_metric:1"])
+      .check_session_start(|workflow, result| {
+        assert_eq!(
+          result.triggered_actions,
+          vec![TriggeredAction::EmitMetric(&ActionEmitMetric {
+            id: "session_start_metric".to_string(),
+            tags: BTreeMap::new(),
+            multi_tag: None,
+            increment: ValueIncrement::Fixed(1),
+            metric_type: MetricType::Counter,
+          })]
+        );
+        assert_active_runs!(workflow; "B");
+      }),
   );
-
-  assert_eq!(
-    result.triggered_actions,
-    vec![TriggeredAction::EmitMetric(&ActionEmitMetric {
-      id: "session_start_metric".to_string(),
-      tags: BTreeMap::new(),
-      multi_tag: None,
-      increment: ValueIncrement::Fixed(1),
-      metric_type: MetricType::Counter,
-    })]
-  );
-  assert_active_runs!(workflow; "B");
+  workflow.finish();
 }
 
 #[test]
@@ -3414,32 +3151,33 @@ fn on_new_session_extractions_use_triggering_log_payload() {
     ],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
-
-  let occurred_at = datetime!(2023-01-01 00:00:00 UTC);
-  workflow.process_session_start(
-    TestLog::new("session-start-body")
-      .with_occurred_at(occurred_at)
-      .with_tags(labels! { "device_id" => "ios" }),
+  let proto = WorkflowBuilder::new("session-start-extractions", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
+  workflow.step(
+    log("session-start-body", 0)
+      .session("s1")
+      .field("device_id", "ios")
+      .check_session_start(|workflow, _| {
+        let occurred_at = datetime!(2023-01-01 00:00:00 UTC);
+        let extractions = &workflow.workflow.runs()[0].traversals[0].extractions;
+        assert_eq!(
+          extractions
+            .timestamps
+            .get("session_start_time")
+            .map(|timestamp| timestamp.0),
+          Some(occurred_at),
+        );
+        assert_eq!(
+          extractions.fields.get("saved_message").map(String::as_str),
+          Some("session-start-body"),
+        );
+        assert_eq!(
+          extractions.fields.get("saved_field").map(String::as_str),
+          Some("ios"),
+        );
+      }),
   );
-
-  let extractions = &workflow.workflow.runs()[0].traversals[0].extractions;
-  assert_eq!(
-    extractions
-      .timestamps
-      .get("session_start_time")
-      .map(|timestamp| timestamp.0),
-    Some(occurred_at),
-  );
-  assert_eq!(
-    extractions.fields.get("saved_message").map(String::as_str),
-    Some("session-start-body"),
-  );
-  assert_eq!(
-    extractions.fields.get("saved_field").map(String::as_str),
-    Some("ios"),
-  );
+  workflow.finish();
 }
 
 #[test]
@@ -3457,18 +3195,21 @@ fn exclusive_workflow_matched_logs_count_limit() {
   a = a.declare_transition(&d, rule!(message_equals("foo")));
   d = d.declare_transition(&e, rule!(message_equals("zar")));
 
-  let config: Config = WorkflowBuilder::new("1", &[&a, &b, &c, &d, &e])
-    .with_log_limit(3)
-    .with_duration_limit(10.seconds())
-    .make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new(
+    "exclusive-workflow-matched-logs-count-limit",
+    &[&a, &b, &c, &d, &e],
+  )
+  .with_log_limit(3)
+  .with_duration_limit(10.seconds())
+  .build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
   // * The first run is created.
   // * The first run transitions from state "A" into states "B" and "D" as two of its outgoing
   //   transitions are matched.
   // * The first run has 2 traversals.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3503,7 +3244,7 @@ fn exclusive_workflow_matched_logs_count_limit() {
   //   in an initial state.
   // * The first traversal of the first run matches but doesn't advance.
   // * The second traversal of the first run does not match.
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3528,7 +3269,7 @@ fn exclusive_workflow_matched_logs_count_limit() {
   // * The first traversal of the second run matches.
   // * The match causes the run to exceed the limit of allowed matches.
   // * The second run is removed.
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 200).observe());
   assert_eq!(result.triggered_actions, [] as [TriggeredAction<'_>; 0]);
   assert_eq!(
     result,
@@ -3549,6 +3290,7 @@ fn exclusive_workflow_matched_logs_count_limit() {
   );
   assert_active_runs!(workflow; "A");
   assert!(workflow.is_in_initial_state());
+  workflow.finish();
 }
 
 #[test]
@@ -3569,15 +3311,15 @@ fn exclusive_workflow_log_rule_count() {
     &[make_flush_buffers_action(&["bar_buffer_id"], None, "bar")],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("counted-exclusive-reset", &[&a, &b, &c]).build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
   // * The first run is created.
   // * The first run does not advance.
   // * Log is matched but no run or traversal advances as the log matching rule has `count` set to
   //   2.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3600,7 +3342,7 @@ fn exclusive_workflow_log_rule_count() {
 
   // A new run in an initial state is created.
   // The first run moves from "A" to "B" state.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3629,14 +3371,14 @@ fn exclusive_workflow_log_rule_count() {
   assert!(!workflow.is_in_initial_state());
 
   // None of the runs advance as they do not match the log.
-  let result = workflow.process_log(TestLog::new("not matching"));
+  let result = workflow.step(log("not matching", 200).observe());
   assert_eq!(result.triggered_actions, [] as [TriggeredAction<'_>; 0]);
   assert_eq!(WorkflowResultStats::default(), result.stats);
   assert_active_runs!(workflow; "A", "B");
 
   // * The run that was created as first moves from "B" to "C" state.
   // * The run that was created as first completes.
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 300).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3663,6 +3405,7 @@ fn exclusive_workflow_log_rule_count() {
   );
   assert_active_runs!(workflow; "A");
   assert!(workflow.is_in_initial_state());
+  workflow.finish();
 }
 
 #[test]
@@ -3695,11 +3438,11 @@ fn debug_with_fork() {
     )],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("debug-with-fork", &[&a, &b, &c, &d]).build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3730,7 +3473,7 @@ fn debug_with_fork() {
   assert_active_run_traversals!(workflow; 0; "B", "C");
   assert!(!workflow.is_in_initial_state());
 
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 100).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3760,7 +3503,7 @@ fn debug_with_fork() {
   assert_active_run_traversals!(workflow; 1; "B", "C");
   assert!(!workflow.is_in_initial_state());
 
-  let result = workflow.process_log(TestLog::new("baz"));
+  let result = workflow.step(log("baz", 200).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3790,7 +3533,7 @@ fn debug_with_fork() {
   assert_active_run_traversals!(workflow; 1; "B");
   assert!(!workflow.is_in_initial_state());
 
-  let result = workflow.process_log(TestLog::new("bar"));
+  let result = workflow.step(log("bar", 300).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3819,6 +3562,7 @@ fn debug_with_fork() {
   );
   assert_active_run_traversals!(workflow; 1; "B");
   assert!(!workflow.is_in_initial_state());
+  workflow.finish();
 }
 
 #[test]
@@ -3859,12 +3603,12 @@ fn branching_exclusive_workflow() {
     )],
   );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c, &d, &e]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("branching-exclusive-workflow", &[&a, &b, &c, &d, &e]).build();
+  let mut workflow = WorkflowCase::new(proto);
   assert_eq!(workflow.runs(), []);
 
   // The first and only run is moved from "A" to non-final "B" state.
-  let result = workflow.process_log(TestLog::new("foo"));
+  let result = workflow.step(log("foo", 0).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3899,7 +3643,7 @@ fn branching_exclusive_workflow() {
   //    in an
   // initial state.
   // 2. None of the run match the log.
-  let result = workflow.process_log(TestLog::new("fooo"));
+  let result = workflow.step(log("fooo", 100).observe());
   assert_eq!(result.triggered_actions, [] as [TriggeredAction<'_>; 0]);
   assert_eq!(
     WorkflowResultStats {
@@ -3915,7 +3659,7 @@ fn branching_exclusive_workflow() {
 
   // * The second run is moved from "B" to final "D" state.
   // * The second run completes.
-  let result = workflow.process_log(TestLog::new("zoo"));
+  let result = workflow.step(log("zoo", 200).observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3945,7 +3689,7 @@ fn branching_exclusive_workflow() {
 
   // * The first and only run ends up with two traversals.
   // * First of the traversals move to state "B", second one to state "C".
-  let result = workflow.process_log(TestLog::new("bar").with_tags(labels! { "key" => "value" }));
+  let result = workflow.step(log("bar", 300).field("key", "value").observe());
   assert_eq!(
     result,
     WorkflowResult {
@@ -3986,6 +3730,7 @@ fn branching_exclusive_workflow() {
   assert_eq!(2, workflow.runs()[0].traversals.len());
   assert_active_run_traversals!(workflow; 0; "B", "C");
   assert!(!workflow.is_in_initial_state());
+  workflow.finish();
 }
 
 #[test]
@@ -4014,14 +3759,18 @@ fn tracing_starts_once_per_run_and_ends_on_completion() {
       log("start", 0).expect(&["startTracing"]),
       // The rule fires again, but the run is already tracing.
       log("tick", 100).expect(&["startTracing"]),
+      log("unrelated", 150),
       log("stop", 200),
+      log("start", 300).expect(&["startTracing"]),
     ],
   );
-  for (step, (starts, ends, active)) in
-    steps
-      .iter()
-      .zip([(1, 0, true), (0, 0, true), (0, 1, false)])
-  {
+  for (step, (starts, ends, active)) in steps.iter().zip([
+    (1, 0, true),
+    (0, 0, true),
+    (0, 0, true),
+    (0, 1, false),
+    (1, 0, true),
+  ]) {
     assert_eq!(step.stats.tracing_starts, starts);
     assert_eq!(step.stats.tracing_ends, ends);
     assert_eq!(step.tracing_active, active);
@@ -4042,10 +3791,10 @@ fn tracing_run_end_with_streaming_flush_produces_carryover_id() {
     ],
   );
 
-  let config = WorkflowBuilder::new("tracing-carryover", &[&start, &done]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("tracing-carryover", &[&start, &done]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
-  let result = workflow.process_log(TestLog::new("finish"));
+  let result = workflow.step(log("finish", 0).expect(&["startTracing", "capture"]));
   assert_eq!(1, result.stats.tracing_starts);
   assert_eq!(1, result.stats.tracing_ends);
   assert!(
@@ -4053,6 +3802,7 @@ fn tracing_run_end_with_streaming_flush_produces_carryover_id() {
       .tracing_carryover_flush_action_ids
       .contains(&FlushBufferId::WorkflowActionId("streaming-id".to_string()))
   );
+  workflow.finish();
 }
 
 #[test]
@@ -4069,11 +3819,12 @@ fn tracing_run_end_with_non_streaming_flush_has_no_carryover_id() {
     ],
   );
 
-  let config = WorkflowBuilder::new("tracing-no-carryover", &[&start, &done]).make_config();
-  let mut workflow = AnnotatedWorkflow::new(config);
+  let proto = WorkflowBuilder::new("tracing-no-carryover", &[&start, &done]).build();
+  let mut workflow = WorkflowCase::new(proto);
 
-  let result = workflow.process_log(TestLog::new("finish"));
+  let result = workflow.step(log("finish", 0).expect(&["startTracing", "capture"]));
   assert_eq!(1, result.stats.tracing_starts);
   assert_eq!(1, result.stats.tracing_ends);
   assert!(result.tracing_carryover_flush_action_ids.is_empty());
+  workflow.finish();
 }
