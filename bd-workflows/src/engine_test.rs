@@ -2236,7 +2236,6 @@ async fn on_new_session_runs_before_first_log_in_session() {
     &mut case,
     log("foo", 0)
       .field("device_id", "ios")
-      .session("session-1")
       .expect(&["metric:session_metric:1", "metric:log_metric:1"]),
   );
   setup
@@ -2246,12 +2245,7 @@ async fn on_new_session_runs_before_first_log_in_session() {
     .collector
     .assert_workflow_counter_eq(1, "log_metric", labels! {});
 
-  workflows_engine.step(
-    &mut case,
-    log("foo", 100)
-      .field("device_id", "android")
-      .session("session-1"),
-  );
+  workflows_engine.step(&mut case, log("foo", 100).field("device_id", "android"));
   setup
     .collector
     .assert_workflow_counter_eq(1, "session_metric", labels! { "device_id" => "ios" });
@@ -2275,6 +2269,12 @@ async fn on_new_session_runs_before_first_log_in_session() {
     .collector
     .assert_workflow_counter_eq(2, "log_metric", labels! {});
   workflows_engine.step(&mut case, log("other", 300).session("session-2"));
+  // A step without a session should still be in session-2.
+  workflows_engine.step(&mut case, log("foo", 400));
+  assert_eq!(workflows_engine.state.session_id, "session-2");
+  setup
+    .collector
+    .assert_workflow_counter_eq(2, "log_metric", labels! {});
   case.finish_engine().await;
 }
 

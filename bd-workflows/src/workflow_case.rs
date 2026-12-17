@@ -10,7 +10,7 @@
 //! native result or an invariant across steps.
 
 use super::AnnotatedWorkflow;
-use crate::config::{Config, ValueIncrement, WorkflowDebugMode};
+use crate::config::{Config, Predicate, ValueIncrement, WorkflowDebugMode};
 use crate::fixture;
 use crate::test::TestLog;
 use crate::workflow::{Run, TriggeredAction, WorkflowEvent, WorkflowResult, WorkflowResultStats};
@@ -30,6 +30,7 @@ use time::ext::NumericalDuration;
 use time::macros::datetime;
 
 const START: OffsetDateTime = datetime!(2023-01-01 00:00 UTC);
+const DEFAULT_SESSION: &str = "conformance";
 
 //
 // Step
@@ -85,6 +86,7 @@ impl<'a> Step<'a> {
     })
   }
 
+  /// Check the actions used for replay, before native engine metric aggregation.
   pub fn expect(mut self, actions: &'a [&'a str]) -> Self {
     self.expected = Some(actions);
     self
@@ -203,6 +205,7 @@ pub struct WorkflowCase {
   native: AnnotatedWorkflow,
   session: Option<String>,
   pending_session_start: bool,
+  plain_streaming_started: bool,
   flags: BTreeMap<String, String>,
   pending: BTreeMap<String, Log>,
   events: Vec<Value>,
@@ -222,6 +225,7 @@ impl WorkflowCase {
       proto,
       session: None,
       pending_session_start: false,
+      plain_streaming_started: false,
       flags: BTreeMap::new(),
       pending: BTreeMap::new(),
       events: Vec::new(),
@@ -233,6 +237,10 @@ impl WorkflowCase {
   }
 
   fn run(&mut self, step: Step<'_>) -> StepResult<'_> {
+    assert!(
+      !self.plain_streaming_started,
+      "use engine.step to replay events after a streaming capture"
+    );
     self
       .advance(step, |_, _, _| ((), EngineEffects::default()))
       .0
@@ -279,19 +287,27 @@ impl WorkflowCase {
   ) -> (StepResult<'_>, T) {
     let index = self.events.len();
     let mut event = step.event();
-    let log = step.log;
+    let mut log = step.log;
     let now = log.now;
     let message = log.message.clone();
-    let session_id = log.session.as_deref().unwrap_or("conformance").to_owned();
-    if log.session.is_some() {
+    let explicit_session = log.session.take();
+    let session_id = explicit_session
+      .as_deref()
+      .or(self.session.as_deref())
+      .unwrap_or(DEFAULT_SESSION)
+      .to_owned();
+    if explicit_session.is_some() || session_id != DEFAULT_SESSION {
       event["sessionId"] = json!(session_id);
     }
     if self.session.as_ref() != Some(&session_id) {
       self.native.workflow.remove_all_runs();
       self.session = Some(session_id.clone());
-      // Plain workflow tests send only the requested event. An implicit SessionStart
-      // would consume the first event's StartOrReset debug marker.
-      self.pending_session_start = log.session.is_some();
+      // Mirror replay's session start for workflows with an entry rule. Sending an
+      // empty session start would consume the first log's StartOrReset debug marker.
+      self.pending_session_start = self.native.config.inner().states()[0]
+        .transitions()
+        .iter()
+        .any(|transition| matches!(transition.rule(), Predicate::OnNewSession));
     }
     let concrete_log;
     let change;
@@ -299,6 +315,7 @@ impl WorkflowCase {
     let matching_fields = LogFields::new();
     let input = match step.input {
       Input::Log => {
+        log.session = Some(session_id);
         concrete_log = log.into_log();
         WorkflowEvent::Log(&concrete_log)
       },
@@ -335,6 +352,7 @@ impl WorkflowCase {
     }
     let native = &mut self.native;
     let mut actions = Vec::new();
+    let mut starts_streaming = false;
     if let WorkflowEvent::Log(first) = input
       && self.pending_session_start
     {
@@ -352,6 +370,7 @@ impl WorkflowCase {
         check(native, &start);
       }
       actions.extend(action_names(&start));
+      starts_streaming = has_streaming_capture(&start);
       assert!(start.logs_to_inject.is_empty());
     } else {
       assert!(
@@ -376,6 +395,8 @@ impl WorkflowCase {
       &mut native.command_last_started_at_ns,
     );
     actions.extend(action_names(&result));
+    self.plain_streaming_started =
+      engine.tracing_active.is_none() && (starts_streaming || has_streaming_capture(&result));
     if let Some(expected) = step.expected {
       assert_eq!(actions, expected, "step {index}: {message}");
     }
@@ -467,6 +488,12 @@ fn log_fields(log: &Log) -> BTreeMap<&str, Option<&str>> {
     .iter()
     .map(|(key, value)| (key.as_ref(), value.as_str()))
     .collect()
+}
+
+fn has_streaming_capture(result: &WorkflowResult<'_>) -> bool {
+  result.triggered_actions.iter().any(
+    |action| matches!(action, TriggeredAction::FlushBuffers(flush) if flush.streaming.is_some()),
+  )
 }
 
 fn action_names(result: &WorkflowResult<'_>) -> Vec<String> {

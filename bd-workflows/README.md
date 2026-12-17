@@ -28,6 +28,8 @@ workflow.finish();
 
 For a single-workflow engine test, use `setup.make_case_engine(&case).await`, `engine.step(&mut case, log(...))` and `case.finish_engine().await`. Keep the case alive across engine restarts. The runner sends the same event and state reader to the full engine and a continuous workflow. The workflow supplies actions before metric aggregation, runs, saved fields and generated logs. The engine supplies buffer routing and tracing status. Keep native assertions on collectors, persisted data and engine results in the test. See [workflow_matches_after_restart](src/engine_test.rs) and [state_change_with_timestamp_extraction](src/engine_state_change_test.rs).
 
+`.expect()` checks the actions recorded for replay. When testing a restart, assert the reloaded engine's effects and state directly. Use the engine runner if your case has steps after a streaming capture starts, since the full engine tracks routing and the lifetime of the flush. Steps without `.session()` inherit the current session, with `conformance` as the initial default.
+
 Use [export_engine](src/fixture.rs) for scenarios that need their own replay format, such as command completion or configuration changes. Tests of implementation details such as corrupt files or invalid configurations can stay native-only.
 
 ## Exporting fixtures
