@@ -8,9 +8,10 @@
 #[path = "./crash_profile_lifecycle_test.rs"]
 mod crash_profile_lifecycle;
 
-use crate::{CrashReportHook, CrashReportInfo, Monitor, global_state};
-use bd_artifact_upload::{Client, ReportAttribution, UploadSource};
+use crate::{CrashReportHook, CrashReportInfo, Monitor, ReportOrigin, global_state};
+use bd_artifact_upload::{Client, EnqueueError, ReportAttribution, UploadSource};
 use bd_client_common::artifact::MAX_RAW_CLIENT_REPORT_BYTES;
+use bd_client_common::file_system::write_file_atomic_sync;
 use bd_client_common::init_lifecycle::InitLifecycleState;
 use bd_log_primitives::{AnnotatedLogFields, LogFields};
 use bd_proto::flatbuffers::report::bitdrift_public::fbs::issue_reporting::v_1::{
@@ -626,8 +627,8 @@ async fn test_log_report_fields() {
   );
 }
 
-#[test]
-fn crash_reason_from_empty_errors_vector() {
+#[tokio::test]
+async fn valid_report_without_a_crash_reason_is_not_deleted_as_corrupt() {
   let mut builder = FlatBufferBuilder::new();
   let errors = Some(builder.create_vector::<ForwardsUOffset<Error<'_>>>(&[]));
   let report = Report::create(
@@ -638,11 +639,53 @@ fn crash_reason_from_empty_errors_vector() {
     },
   );
   builder.finish(report, None);
-  let data = builder.finished_data();
-  let (reason, detail, report2) = Monitor::read_report_contents(data);
-  assert_eq!(None, reason);
-  assert_eq!(None, detail);
-  assert!(report2.is_some());
+  let setup = Setup::new(None, false, None, None).await;
+  setup.make_crash("no-error-name.cap", builder.finished_data());
+  assert_eq!(setup.process_all_pending_reports().await, []);
+  assert!(
+    setup
+      .directory
+      .path()
+      .join("reports/new/no-error-name.cap")
+      .exists()
+  );
+}
+
+#[tokio::test]
+async fn pending_scan_removes_empty_and_malformed_reports_but_keeps_enqueue_failures() {
+  let mut setup = Setup::new(None, false, None, None).await;
+  setup.make_crash("empty.cap", &[]);
+  let valid = CrashReportBuilder::new("ValidCrash").build();
+  setup.make_crash("truncated.cap", &valid[.. valid.len() / 2]);
+  setup.make_crash("valid.cap", &valid);
+  make_mut(&mut setup.upload_client)
+    .expect_enqueue_upload()
+    .once()
+    .returning(|_, _, _, _, _, _, _, _| Err(EnqueueError::QueueFull));
+
+  assert_eq!(setup.process_all_pending_reports().await, []);
+  let dir = setup.directory.path().join("reports/new");
+  assert!(!dir.join("empty.cap").exists());
+  assert!(!dir.join("truncated.cap").exists());
+  assert!(dir.join("valid.cap").exists());
+}
+
+#[tokio::test]
+async fn discards_malformed_watched_reports_without_filename_marker() {
+  let setup = Setup::new(None, false, None, None).await;
+  let dir = setup.current_session_directory();
+  std::fs::create_dir_all(&dir).unwrap();
+  let path = dir.join("bad.cap");
+  write_file_atomic_sync(&path, b"bad report").unwrap();
+
+  assert!(
+    setup
+      .monitor
+      .process_file(&path, ReportOrigin::Current)
+      .await
+      .is_none()
+  );
+  assert!(!path.exists());
 }
 
 #[test]
@@ -726,8 +769,9 @@ async fn file_watcher_detects_current_session_report() {
     ]),
   );
 
-  // Write a crash report to the current_session directory
-  std::fs::write(setup.current_session_directory().join("crash1.cap"), &data).unwrap();
+  // Publishing by rename must trigger the watcher.
+  let report_path = setup.current_session_directory().join("crash1.cap");
+  write_file_atomic_sync(&report_path, &data).unwrap();
 
   // Verify that the crash log was emitted
   let crash_log = tokio::time::timeout(
@@ -755,12 +799,7 @@ async fn file_watcher_detects_current_session_report() {
   );
 
   // Verify file was removed after processing
-  assert!(
-    !setup
-      .current_session_directory()
-      .join("crash1.cap")
-      .exists()
-  );
+  assert!(!report_path.exists());
 }
 
 #[tokio::test]

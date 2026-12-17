@@ -25,7 +25,9 @@ pub mod global_state;
 use bd_artifact_upload::{ReportAttribution, SnappedFeatureFlag, UploadSource};
 use bd_client_common::artifact::{CLIENT_REPORT_ARTIFACT_TYPE_ID, MAX_RAW_CLIENT_REPORT_BYTES};
 use bd_client_common::debug_check_lifecycle_less_than;
+use bd_client_common::file_system::{delete_file_if_exists_async, open_regular_file_async};
 use bd_client_common::init_lifecycle::{InitLifecycle, InitLifecycleState};
+use bd_client_common::report_layout::{NEW_DIRECTORY, REPORTS_DIRECTORY, WATCHER_DIRECTORY};
 use bd_error_reporter::reporter::handle_unexpected;
 use bd_log_primitives::{
   AnnotatedLogField,
@@ -38,6 +40,7 @@ use bd_log_primitives::{
 };
 use bd_proto::flatbuffers::report::bitdrift_public::fbs;
 use bd_proto::flatbuffers::report::bitdrift_public::fbs::issue_reporting::v_1::{
+  Error as ReportError,
   Platform,
   Report,
   ReportType,
@@ -46,10 +49,11 @@ use bd_state::{MEMORY_PRESSURE_LEVEL_KEY, StateReader};
 use bd_time::OffsetDateTimeExt as _;
 use bd_versioned_kv::TimestampedValue;
 use fbs::issue_reporting::v_1::root_as_report;
+use flatbuffers::InvalidFlatbuffer;
 use itertools::Itertools as _;
 use memmap2::Mmap;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -60,7 +64,6 @@ fn test_global_init() {
   bd_test_helpers_core::test_global_init();
 }
 
-const REPORTS_DIRECTORY: &str = "reports";
 const HOOK_EXCLUDED_FIELDS: &[&str] = &["report_type", "reason", "detail", "session_id"];
 
 pub use config_writer::ConfigWriter;
@@ -126,16 +129,15 @@ pub trait CrashReportHook: Send + Sync {
 // Monitor
 //
 
-/// Monitors the reports directories for new reports crashes and maintains the configuration file
-/// that tells the platform pre-init where to look for reports. Reports are only read on startup
-/// but the configuration file may be updated at any time in response to a runtime change.
+/// Scans for pending crash reports on request and optionally watches for reports published during
+/// the current run.
 ///
 /// This uses the following directory layout (within the SDK directory):
 /// - `reports/` - The root directory for all all reports.
 /// - `reports/new/` - A directory where new crash reports are placed. The platform layer is
 ///   responsible for copying the raw files into this directory.
-/// - `reports/watcher/current_session/` - When watcher directory exists, native layer will scan for
-///   added reports to be processed right away.
+/// - `reports/watcher/{current,previous}_session/` - When the watcher directory exists, added
+///   reports are processed right away using the indicated session.
 
 #[derive(Clone)]
 pub struct Monitor {
@@ -183,12 +185,11 @@ impl Monitor {
       crash_report_hook,
       report_attribution,
     };
-
     // Only enable the file watcher if the reports/watcher directory exists. This allows the
     // platform layer to control whether file watching is enabled.
-    if Self::is_reports_watcher_enabled(&sdk_directory.join(REPORTS_DIRECTORY)) {
+    if Self::is_reports_watcher_enabled(&monitor.report_directory) {
       let monitor_clone = monitor.clone();
-      match file_watcher::FileWatcher::new(&sdk_directory.join(REPORTS_DIRECTORY).join("watcher")) {
+      match file_watcher::FileWatcher::new(&monitor.report_directory.join(WATCHER_DIRECTORY)) {
         Err(e) => {
           handle_unexpected::<(), anyhow::Error>(
             Err(e),
@@ -298,21 +299,6 @@ impl Monitor {
     (timestamp, fields)
   }
 
-  fn read_report_contents(report: &[u8]) -> (Option<String>, Option<String>, Option<Report<'_>>) {
-    root_as_report(report).map_or((None, None, None), |bin_report| {
-      bin_report
-        .errors()
-        .and_then(|errs| errs.iter().next())
-        .map_or((None, None, Some(bin_report)), |err| {
-          (
-            err.name().map(str::to_owned),
-            err.reason().map(str::to_owned),
-            Some(bin_report),
-          )
-        })
-    })
-  }
-
   fn report_type_to_reason(report_type: ReportType) -> &'static str {
     match report_type {
       ReportType::AppNotResponding => "ANR",
@@ -331,7 +317,7 @@ impl Monitor {
   /// of file watching to detect new reports during the current session.
   #[must_use]
   pub fn is_reports_watcher_enabled(report_directory: &Path) -> bool {
-    report_directory.join("watcher").is_dir()
+    report_directory.join(WATCHER_DIRECTORY).is_dir()
   }
 
   /// Processes all pending reports found in the "new" reports directory.
@@ -346,22 +332,19 @@ impl Monitor {
   }
 
   async fn process_new_reports(&self) -> Vec<CrashLog> {
-    let mut dir = match tokio::fs::read_dir(&self.report_directory.join("new")).await {
+    let new_reports = self.report_directory.join(NEW_DIRECTORY);
+    let mut dir = match tokio::fs::read_dir(&new_reports).await {
       Ok(dir) => dir,
       Err(e) => {
         // Do some basic error checking to see why we failed to read the directory. If the
         // directory just doesn't exist it is not an error.
-        if self.report_directory.join("new").exists() {
+        if new_reports.exists() {
           log::warn!(
-            "Failed to read report directory: {} ({})",
-            self.report_directory.join("new").display(),
-            e,
+            "Failed to read report directory: {} ({e})",
+            new_reports.display()
           );
         } else {
-          log::debug!(
-            "Report directory does not exist: {}",
-            self.report_directory.join("new").display()
-          );
+          log::debug!("Report directory does not exist: {}", new_reports.display());
         }
 
         return vec![];
@@ -556,17 +539,34 @@ impl Monitor {
   }
 
   async fn process_file(&self, file_path: &Path, origin: ReportOrigin) -> Option<CrashLog> {
-    if !file_path.exists() || file_path.extension().and_then(OsStr::to_str) != Some("cap") {
+    if file_path.extension().and_then(OsStr::to_str) != Some("cap") {
       log::debug!("Skipping invalid report file: {}", file_path.display());
       return None;
     }
 
-    let Ok(file) = File::open(file_path) else {
-      log::warn!("Failed to open report file: {}", file_path.display());
-      return None;
+    let file = match open_regular_file_async(file_path).await {
+      Ok(file) => file,
+      Err(error) if error.kind() == ErrorKind::NotFound => return None,
+      Err(error) => {
+        log::warn!(
+          "Failed to open report file: {} ({error})",
+          file_path.display()
+        );
+        return None;
+      },
     };
 
     log::debug!("Processing report file: {}", file_path.display());
+
+    if file
+      .metadata()
+      .await
+      .is_ok_and(|metadata| metadata.len() == 0)
+    {
+      Self::discard_malformed(file_path, "empty").await;
+      return None;
+    }
+    let file = file.into_std().await;
 
     let mapped_file = match unsafe { Mmap::map(&file) } {
       Ok(m) => m,
@@ -579,20 +579,37 @@ impl Monitor {
       },
     };
 
-    let (crash_reason, crash_details, bin_report) = Self::read_report_contents(&mapped_file);
-
+    let bin_report = match root_as_report(&mapped_file) {
+      Ok(report) => report,
+      Err(
+        InvalidFlatbuffer::TooManyTables
+        | InvalidFlatbuffer::ApparentSizeTooLarge
+        | InvalidFlatbuffer::DepthLimitReached,
+      ) => {
+        log::warn!(
+          "Issue report exceeded FlatBuffer verification limits: {}",
+          file_path.display()
+        );
+        return None;
+      },
+      Err(_) => {
+        Self::discard_malformed(file_path, "invalid FlatBuffer").await;
+        return None;
+      },
+    };
+    let error = bin_report.errors().and_then(|errors| errors.iter().next());
+    let crash_reason = error
+      .as_ref()
+      .and_then(ReportError::name)
+      .map(str::to_owned);
     if crash_reason.is_none() {
       log::warn!(
-        "Failed to infer crash reason from report {}, dropping.",
+        "Issue report is missing a crash reason: {}",
         file_path.display()
       );
       return None;
     }
-
-    let Some(bin_report) = bin_report else {
-      log::warn!("Failed to parse report into fbs format, dropping.");
-      return None;
-    };
+    let crash_details = error.and_then(|error| error.reason()).map(str::to_owned);
 
     let reporting_feature_flags = self.get_feature_flags(origin).await;
     let global_state_fields = self.get_global_state_fields(origin);
@@ -668,5 +685,18 @@ impl Monitor {
       timestamp: timestamp.unwrap_or_else(OffsetDateTime::now_utc),
       message: "AppExit".into(),
     })
+  }
+
+  async fn discard_malformed(path: &Path, reason: &str) {
+    log::debug!(
+      "Discarding malformed issue report: {} ({reason})",
+      path.display()
+    );
+    if let Err(error) = delete_file_if_exists_async(path).await {
+      log::warn!(
+        "Failed to remove malformed issue report: {} ({error})",
+        path.display()
+      );
+    }
   }
 }

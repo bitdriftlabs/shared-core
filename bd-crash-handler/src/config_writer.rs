@@ -5,6 +5,7 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
+use bd_client_common::report_layout::REPORTS_DIRECTORY;
 use bd_runtime::runtime::{BoolWatch, ConfigLoader, FeatureFlag, crash_reporting};
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,7 @@ impl ConfigWriter {
     sdk_directory: &Path,
     shutdown: bd_shutdown::ComponentShutdown,
   ) -> Self {
-    let report_directory = sdk_directory.join(crate::REPORTS_DIRECTORY);
+    let report_directory = sdk_directory.join(REPORTS_DIRECTORY);
     Self {
       crash_reporting_enabled_flag: runtime.register_bool_watch(),
       use_bd_crash_reporter_flag: runtime.register_bool_watch(),

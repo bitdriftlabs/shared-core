@@ -6,6 +6,7 @@
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
 use crate::ReportOrigin;
+use bd_client_common::report_layout::{CURRENT_SESSION_DIRECTORY, PREVIOUS_SESSION_DIRECTORY};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -32,8 +33,8 @@ impl FileWatcher {
       directory.display()
     );
 
-    let current_dir = directory.join("current_session");
-    let previous_dir = directory.join("previous_session");
+    let current_dir = directory.join(CURRENT_SESSION_DIRECTORY);
+    let previous_dir = directory.join(PREVIOUS_SESSION_DIRECTORY);
 
     let _ = std::fs::create_dir_all(&current_dir);
     let _ = std::fs::create_dir_all(&previous_dir);
@@ -66,20 +67,21 @@ impl FileWatcher {
             continue;
           };
 
-          let origin = if parent_directory.file_name() == Some(OsStr::new("current_session")) {
-            ReportOrigin::Current
-          } else if parent_directory.file_name() == Some(OsStr::new("previous_session")) {
-            ReportOrigin::Previous
-          } else {
-            log::debug!(
-              "File watcher ignoring file outside watched directories: {}, does not start with {} \
-               or {}",
-              path.display(),
-              current_dir.display(),
-              previous_dir.display()
-            );
-            continue;
-          };
+          let origin =
+            if parent_directory.file_name() == Some(OsStr::new(CURRENT_SESSION_DIRECTORY)) {
+              ReportOrigin::Current
+            } else if parent_directory.file_name() == Some(OsStr::new(PREVIOUS_SESSION_DIRECTORY)) {
+              ReportOrigin::Previous
+            } else {
+              log::debug!(
+                "File watcher ignoring file outside watched directories: {}, does not start with \
+                 {} or {}",
+                path.display(),
+                current_dir.display(),
+                previous_dir.display()
+              );
+              continue;
+            };
 
           log::debug!("File watcher detected new report: {}", path.display());
 
