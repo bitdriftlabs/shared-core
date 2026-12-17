@@ -1259,6 +1259,7 @@ name = "bd-report-parsers"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "bd-client-common",
  "bd-proto",
  "bd-workspace-hack",
  "flatbuffers",

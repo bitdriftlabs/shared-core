@@ -9,6 +9,7 @@
 #[path = "./javascript_tests.rs"]
 mod tests;
 
+use bd_client_common::file_system::write_file_atomic_sync;
 use bd_proto::flatbuffers::report::bitdrift_public::fbs::issue_reporting::v_1;
 use flatbuffers::FlatBufferBuilder;
 use nom::branch::alt;
@@ -371,7 +372,7 @@ pub fn build_javascript_error_report_to_file(
     sdk_id,
     sdk_version,
   );
-  std::fs::write(destination_path, bytes)
+  write_file_atomic_sync(destination_path.as_ref(), &bytes)
     .map_err(|e| anyhow::anyhow!("failed to write report to file: {e}"))?;
   Ok(())
 }

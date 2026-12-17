@@ -14,8 +14,11 @@
 //! with synchronous cleanup as a fallback, or relinquishes it after a move.
 
 use crate::file::available_disk_space;
+use crate::report_layout::STAGING_SUFFIX;
 use async_trait::async_trait;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 //
 // OwnedFile
@@ -156,6 +159,16 @@ pub async fn write_file_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
   let tmp_path = path.with_extension("tmp");
   tokio::fs::write(&tmp_path, data).await?;
   tokio::fs::rename(&tmp_path, path).await?;
+  Ok(())
+}
+
+/// Publish a file after all bytes have been written, from a synchronous producer.
+/// The destination directory must exist.
+pub fn write_file_atomic_sync(path: &Path, data: &[u8]) -> io::Result<()> {
+  let directory = path.parent().unwrap_or_else(|| Path::new("."));
+  let mut staged = NamedTempFile::with_suffix_in(STAGING_SUFFIX, directory)?;
+  staged.write_all(data)?;
+  staged.persist(path)?;
   Ok(())
 }
 
