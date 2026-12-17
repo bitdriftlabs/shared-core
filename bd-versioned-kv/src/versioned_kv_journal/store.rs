@@ -5,12 +5,13 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
+use crate::process_start::PROCESS_START_KEY;
 use crate::versioned_kv_journal::TimestampedValue;
 use crate::versioned_kv_journal::file_manager::{self, compress_archived_journal};
 use crate::versioned_kv_journal::journal::PartialDataLoss;
 use crate::versioned_kv_journal::memmapped_journal::MemMappedVersionedJournal;
 use crate::versioned_kv_journal::retention::RetentionRegistry;
-use crate::{Scope, UpdateError};
+use crate::{ProcessStart, Scope, UpdateError};
 use ahash::AHashMap;
 use bd_error_reporter::reporter::handle_unexpected;
 use bd_proto::protos::state::payload::StateValue;
@@ -291,6 +292,17 @@ enum PersistentOperation<T> {
   CommittedWithRotationFailure { result: T, error: anyhow::Error },
 }
 
+/// Keeps ordinary writes, including server-pushed client state, away from the process-start
+/// entry: replay treats it as a reset that the live state would not have applied.
+fn reject_reserved_key(scope: Scope, key: &str) -> Result<(), UpdateError> {
+  if ProcessStart::is_reserved(scope, key) {
+    return Err(UpdateError::System(anyhow::anyhow!(
+      "state key {scope:?}/{key} is reserved for process starts"
+    )));
+  }
+  Ok(())
+}
+
 impl PersistentStore {
   async fn new<P: AsRef<Path>>(
     dir_path: P,
@@ -387,6 +399,14 @@ impl PersistentStore {
       high_water_mark_ratio,
       time_provider,
       |scope, key, value, timestamp| {
+        if ProcessStart::is_reserved(scope, key) {
+          // The marker is stamped after everything the previous process left live, so only
+          // older flags belong to it. Flags at or after the marker's timestamp, including ones
+          // compaction placed ahead of a copied marker, belong to the current launch.
+          initial_state
+            .feature_flags
+            .retain(|_, flag| flag.timestamp >= timestamp);
+        }
         if value.value_type.is_some() {
           log::trace!("Restoring key in scope {scope:?}: {key} (ts={timestamp})");
           initial_state.insert(
@@ -409,6 +429,47 @@ impl PersistentStore {
       initial_state,
       data_loss,
     })
+  }
+
+  async fn start_process(
+    &mut self,
+    value: &StateValue,
+  ) -> Result<PersistentOperation<u64>, UpdateError> {
+    // Drop the flags first so a rotation needed to admit the marker compacts without them. The
+    // marker is then rejected for capacity only when system state alone fills the journal.
+    // The marker sorts strictly after everything the previous process wrote, including the flags
+    // dropped here, even if the clock is frozen or went backwards.
+    let floor = self.journal.last_timestamp();
+    let old_flags = std::mem::take(&mut self.cached_map.feature_flags);
+    let generation = self.current_generation;
+    let timestamp = match self
+      .try_insert_with_rotation_after(Scope::System, PROCESS_START_KEY, value, Some(floor))
+      .await
+    {
+      Ok(timestamp) => timestamp,
+      Err(error) => {
+        // Without a rotation the journal still holds the flags, so keep them live to match reopen.
+        if self.current_generation == generation {
+          self.cached_map.feature_flags = old_flags;
+        }
+        return Err(error);
+      },
+    };
+    self.cached_map.insert(
+      Scope::System,
+      PROCESS_START_KEY.to_string(),
+      TimestampedValue {
+        value: value.clone(),
+        timestamp,
+      },
+    );
+    match self.rotate_after_update().await {
+      Ok(()) => Ok(PersistentOperation::Persisted(timestamp)),
+      Err(error) => Ok(PersistentOperation::CommittedWithRotationFailure {
+        result: timestamp,
+        error,
+      }),
+    }
   }
 
   /// Get current timestamp in microseconds.
@@ -664,7 +725,25 @@ impl PersistentStore {
     key: &str,
     value: &StateValue,
   ) -> Result<u64, UpdateError> {
-    match self.journal.insert_entry_ref(scope, key, value) {
+    self
+      .try_insert_with_rotation_after(scope, key, value, None)
+      .await
+  }
+
+  /// Like [`Self::try_insert_with_rotation`]. With `strictly_after`, the entry's timestamp exceeds
+  /// that floor and every timestamp the journal has assigned or loaded.
+  async fn try_insert_with_rotation_after(
+    &mut self,
+    scope: Scope,
+    key: &str,
+    value: &StateValue,
+    strictly_after: Option<u64>,
+  ) -> Result<u64, UpdateError> {
+    let insert = |journal: &mut MemMappedVersionedJournal<StateValue>| match strictly_after {
+      Some(floor) => journal.insert_entry_strictly_after(scope, key, value, floor),
+      None => journal.insert_entry_ref(scope, key, value),
+    };
+    match insert(&mut self.journal) {
       Ok(timestamp) => Ok(timestamp),
       Err(UpdateError::CapacityExceeded) => {
         // Calculate size needed for this entry
@@ -680,7 +759,7 @@ impl PersistentStore {
         self.rotate_journal_with_hint(entry_size).await?;
 
         // Retry insert after rotation
-        self.journal.insert_entry_ref(scope, key, value)
+        insert(&mut self.journal)
       },
       Err(e) => Err(e),
     }
@@ -767,7 +846,7 @@ impl PersistentStore {
 
     MemMappedVersionedJournal::sync(&self.journal)?;
     let time_provider = self.journal.time_provider.clone();
-    let new_journal = MemMappedVersionedJournal::new(
+    let mut new_journal = MemMappedVersionedJournal::new(
       &new_journal_path,
       new_buffer_size,
       self.high_water_mark_ratio,
@@ -777,6 +856,9 @@ impl PersistentStore {
         .iter()
         .map(|(frame_type, key, tv)| (frame_type, key.clone(), tv.value.clone(), tv.timestamp)),
     )?;
+    // Compaction drops deleted and replaced entries, which may hold the newest timestamps. Keep
+    // later writes, and the next process-start marker, from sorting before them.
+    new_journal.raise_timestamp_floor(self.journal.last_timestamp());
 
     // Update buffer_size to reflect the new journal's size
     self.buffer_size = new_buffer_size;
@@ -1117,6 +1199,15 @@ impl InMemoryStore {
     Ok(timestamp)
   }
 
+  fn clear_feature_flags(&mut self) -> u64 {
+    let freed: usize = std::mem::take(&mut self.cached_map.feature_flags)
+      .iter()
+      .map(|(key, entry)| Self::estimate_entry_size(key, &entry.value))
+      .sum();
+    self.current_size_bytes = self.current_size_bytes.saturating_sub(freed);
+    self.current_timestamp()
+  }
+
   fn remove(&mut self, scope: Scope, key: &str) -> Option<(u64, StateValue)> {
     if !self.cached_map.contains_key(scope, key) {
       return None;
@@ -1334,6 +1425,7 @@ impl VersionedKVStore {
     key: String,
     value: StateValue,
   ) -> Result<(u64, Option<StateValue>), UpdateError> {
+    reject_reserved_key(scope, &key)?;
     if let StoreBackend::Persistent(store) = &mut self.backend {
       match store.insert(scope, &key, value.clone()).await {
         Ok(PersistentOperation::Persisted(result)) => return Ok(result),
@@ -1355,6 +1447,33 @@ impl VersionedKVStore {
     )))
   }
 
+  /// Record a launch in one journal append and clear the previous process's feature flags. In
+  /// memory, where nothing persists, only the flags are cleared.
+  ///
+  /// # Errors
+  /// Returns an error when the journal rejects the marker for capacity. Other journal failures
+  /// move the store to memory, where the flags are cleared without a marker.
+  pub async fn start_process(&mut self, process: ProcessStart) -> Result<u64, UpdateError> {
+    if let StoreBackend::Persistent(store) = &mut self.backend {
+      let (_, _, value) = process.journal_entry();
+      match store.start_process(&value).await {
+        Ok(PersistentOperation::Persisted(timestamp)) => return Ok(timestamp),
+        Ok(PersistentOperation::CommittedWithRotationFailure { result, error }) => {
+          self.fallback_to_in_memory(&error);
+          return Ok(result);
+        },
+        Err(UpdateError::System(error)) => self.fallback_to_in_memory(&error),
+        Err(error) => return Err(error),
+      }
+    }
+    let StoreBackend::InMemory(store) = &mut self.backend else {
+      return Err(UpdateError::System(anyhow::anyhow!(
+        "state store did not transition to in-memory mode after a journal failure"
+      )));
+    };
+    Ok(store.clear_feature_flags())
+  }
+
   /// Insert multiple key-value pairs with a shared timestamp.
   ///
   /// All entries are written with the same timestamp. If a persistent journal encounters a system
@@ -1373,6 +1492,9 @@ impl VersionedKVStore {
     &mut self,
     entries: Vec<(Scope, String, StateValue)>,
   ) -> Result<u64, UpdateError> {
+    for (scope, key, _) in &entries {
+      reject_reserved_key(*scope, key)?;
+    }
     if let StoreBackend::Persistent(store) = &mut self.backend {
       match store.extend_entries(entries.clone()).await {
         Ok(PersistentOperation::Persisted(timestamp)) => return Ok(timestamp),
@@ -1409,6 +1531,7 @@ impl VersionedKVStore {
     scope: Scope,
     key: &str,
   ) -> Result<Option<(u64, StateValue)>, UpdateError> {
+    reject_reserved_key(scope, key)?;
     if let StoreBackend::Persistent(store) = &mut self.backend {
       match store.remove(scope, key).await {
         Ok(PersistentOperation::Persisted(result)) => return Ok(result),
@@ -1445,7 +1568,8 @@ impl VersionedKVStore {
     let keys: Vec<String> = self
       .as_hashmap()
       .iter()
-      .filter_map(|(s, key, _)| if s == scope { Some(key.clone()) } else { None })
+      .filter(|(s, key, _)| *s == scope && !ProcessStart::is_reserved(*s, key))
+      .map(|(_, key, _)| key.clone())
       .collect();
 
     if keys.is_empty() {

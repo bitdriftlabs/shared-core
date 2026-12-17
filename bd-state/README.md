@@ -28,6 +28,13 @@ On persistent startup (`Store::persistent`):
 3. `FeatureFlagExposure` is cleared for the new process.
 4. `System` scope is not blanket-cleared by this startup path.
 
+Step 3 has two forms. By default, `Store::from_runtime` appends one `System/ps` marker with a fresh
+launch ID, and replay drops the older flags when it reaches it (see "Process-Start Marker" in
+`bd-versioned-kv/VERSIONED_FORMAT.md`); readers of uploaded snapshots must apply the same rule.
+Turning off `state.process_start_marker_enabled` switches startup back to one tombstone per flag,
+from the launch after the SDK receives the change. `Store::persistent` and the other constructors
+always use tombstones.
+
 If persistent initialization fails, `persistent_or_fallback` falls back to in-memory storage and
 returns `fallback_occurred = true`.
 
