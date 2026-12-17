@@ -13,7 +13,8 @@ use super::engine_test_helpers::{
 };
 use crate::engine::WorkflowsEngineConfig;
 use crate::engine_assert_active_runs;
-use crate::test::{MakeConfig, TestLog};
+use crate::test::MakeConfig;
+use crate::workflow::workflow_test::workflow_case::{WorkflowCase, log, log_at};
 use bd_client_stats_store::test::StatsHelper;
 use bd_log_matcher::builder::{feature_flag_equals, message_equals, not, state_equals_saved_field};
 use bd_proto::protos::log_matcher::log_matcher::{LogMatcher, log_matcher};
@@ -101,29 +102,26 @@ async fn state_change_string_match_triggers_transition() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("state_change_workflow", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-string-match-triggers-transition", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Process a state change that matches
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "feature_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 0)
+      .flag("feature_flag", Some("enabled"))
+      .expect(&["metric:string_match_metric:1"]),
   );
-
-  engine.process_state_change(&state_change);
 
   // Verify transition occurred by checking the metric was emitted
   setup
     .collector
     .assert_workflow_counter_eq(1, "string_match_metric", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that IsSet matcher works for state changes (matching any value).
@@ -144,29 +142,25 @@ async fn state_change_is_set_match() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("is_set_test", &[&a, &b]).make_config();
+  let mut case =
+    WorkflowCase::new(WorkflowBuilder::new("state-change-is-set-match", &[&a, &b]).build());
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Test with string value
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "any_value",
-    bd_state::string_value("hello"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 0)
+      .flag("any_value", Some("hello"))
+      .expect(&["metric:is_set_match_metric:1"]),
   );
-
-  engine.process_state_change(&state_change);
 
   // Verify transition occurred by checking the metric was emitted
   setup
     .collector
     .assert_workflow_counter_eq(1, "is_set_match_metric", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that state changes that don't match predicates don't trigger transitions.
@@ -187,24 +181,18 @@ async fn state_change_no_match_no_transition() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("no_match_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-no-match-no-transition", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Process state change with wrong key
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "different_key",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 0).flag("different_key", Some("enabled")),
   );
-
-  engine.process_state_change(&state_change);
   // Verify no transition occurred - metric should not be emitted
   assert!(
     setup
@@ -217,14 +205,10 @@ async fn state_change_no_match_no_transition() {
   );
 
   // Process state change with wrong value
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "flag",
-    bd_state::string_value("disabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100).flag("flag", Some("disabled")),
   );
-
-  engine.process_state_change(&state_change);
   // Verify still no transition - metric should still not be emitted
   assert!(
     setup
@@ -235,6 +219,7 @@ async fn state_change_no_match_no_transition() {
       )
       .is_none()
   );
+  case.finish_engine().await;
 }
 
 // Tests that state changes support timestamp extractions.
@@ -268,34 +253,34 @@ async fn state_change_with_timestamp_extraction() {
       &[make_save_timestamp_extraction("state_change_time")],
     );
 
-  let workflow = WorkflowBuilder::new("extraction_test", &[&a, &b, &c]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-with-timestamp-extraction", &[&a, &b, &c]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
+  let state_change_time = datetime!(2024-01-15 10:30:45 UTC);
   // Create initial run
-  engine.process_log(TestLog::new("start"));
+  engine.step(
+    &mut case,
+    log_at("start", state_change_time - 100.milliseconds()),
+  );
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process state change at a specific timestamp
-  let state_change_time = datetime!(2024-01-15 10:30:45 UTC);
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "test_flag",
-    bd_state::string_value("enabled"),
-    state_change_time,
+  let result = engine.step(
+    &mut case,
+    log_at("state-change", state_change_time).flag("test_flag", Some("enabled")),
   );
-
-  let result = engine.process_state_change(&state_change);
   assert!(result.logs_to_inject.is_empty());
   engine_assert_active_runs!(engine; 0; "B");
 
   // Trigger log generation to use the extracted timestamp
-  let result = engine.process_log(TestLog::new("check_timestamp"));
+  let result = engine.step(
+    &mut case,
+    log_at("check_timestamp", state_change_time + 100.milliseconds()),
+  );
 
   // Check that a log was generated with the extracted timestamp
   let generated_logs: Vec<_> = result.logs_to_inject.into_values().collect();
@@ -315,6 +300,7 @@ async fn state_change_with_timestamp_extraction() {
   // The timestamp should be stored as fractional milliseconds since epoch
   // 2024-01-15T10:30:45.000000000Z = 1705314645000 milliseconds
   assert_eq!(extracted_timestamp, "1705314645000");
+  case.finish_engine().await;
 }
 
 // Tests that state changes DO trigger timeout checks.
@@ -344,34 +330,31 @@ async fn state_change_does_trigger_timeout() {
       )],
     );
 
-  let workflow = WorkflowBuilder::new("timeout_test", &[&a, &b, &c]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-does-trigger-timeout", &[&a, &b, &c]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Create initial run at T=0 by processing a log (this initializes the timeout)
-  engine.process_log(TestLog::new("init").with_now(datetime!(2024-01-01 00:00:00 UTC)));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process a state change at T=2 seconds (after the timeout would have expired)
   // This SHOULD trigger the timeout transition to C (not match the state change rule)
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "different_flag",
-    bd_state::string_value("enabled"),
-    datetime!(2024-01-01 00:00:02 UTC),
+  engine.step(
+    &mut case,
+    log("state-change", 2000)
+      .flag("different_flag", Some("enabled"))
+      .expect(&["metric:timeout_metric:1"]),
   );
-
-  engine.process_state_change(&state_change);
 
   // Verify the timeout metric was emitted
   setup
     .collector
     .assert_workflow_counter_eq(1, "timeout_metric", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that state changes can trigger transitions with counter metrics.
@@ -392,28 +375,24 @@ async fn state_change_triggers_counter_metric() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("state_change_metric_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-triggers-counter-metric", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Create initial run
-  engine.process_log(TestLog::new("init"));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process a state change that matches the rule
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "test_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("test_flag", Some("enabled"))
+      .expect(&["metric:state_change_counter:5"]),
   );
-
-  engine.process_state_change(&state_change);
 
   // Verify the counter metric was emitted with the correct value and tag
   setup.collector.assert_workflow_counter_eq(
@@ -423,6 +402,7 @@ async fn state_change_triggers_counter_metric() {
       "fixed_tag" => "tag_value",
     },
   );
+  case.finish_engine().await;
 }
 
 // Tests that state changes can trigger transitions with histogram metrics.
@@ -443,33 +423,30 @@ async fn state_change_triggers_histogram_metric() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("state_change_histogram_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-triggers-histogram-metric", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Create initial run
-  engine.process_log(TestLog::new("init"));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process a state change that matches the rule
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "test_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("test_flag", Some("enabled"))
+      .expect(&["metric:state_change_histogram:42"]),
   );
-
-  engine.process_state_change(&state_change);
 
   // Verify the histogram metric was emitted
   setup
     .collector
     .assert_workflow_histogram_observed(42.0, "state_change_histogram", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that state changes can extract state values from the state reader.
@@ -497,33 +474,23 @@ async fn state_change_with_feature_flag_extraction() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("feature_flag_extraction_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-with-feature-flag-extraction", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Set up a state reader with a state value (feature flag) to extract
-  let mut state_reader = bd_state::InMemoryStateReader::new();
-  state_reader.insert(
-    bd_state::Scope::FeatureFlagExposure,
-    "extracted_flag",
-    bd_state::string_value("extracted_value"),
+  engine.step(
+    &mut case,
+    log("state-change", 0).flag("extracted_flag", Some("extracted_value")),
   );
-
-  // Process state change that triggers the transition, with our custom state reader
-  // This will create the initial run and transition to B
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("trigger_flag", Some("enabled"))
+      .expect(&["metric:state_change_with_extraction:1"]),
   );
-
-  engine.process_state_change_with_reader(&state_change, &state_reader);
 
   // State B is a final state (no outgoing transitions), so the run completes and is removed
   // We can verify the transition occurred by checking the metric was emitted
@@ -536,6 +503,7 @@ async fn state_change_with_feature_flag_extraction() {
       "flag_value" => "extracted_value",
     },
   );
+  case.finish_engine().await;
 }
 
 // Tests that state changes can include additional log matchers that check other state values.
@@ -563,37 +531,29 @@ async fn state_change_with_extra_state_matcher() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("extra_matcher_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-with-extra-state-matcher", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Set up a state reader with the required state value
-  let mut state_reader = bd_state::InMemoryStateReader::new();
-  state_reader.insert(
-    bd_state::Scope::FeatureFlagExposure,
-    "required_flag",
-    bd_state::string_value("enabled"),
+  engine.step(
+    &mut case,
+    log("state-change", 0).flag("required_flag", Some("enabled")),
   );
-
-  // Process state change with the state reader - this SHOULD match
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("any_value"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("trigger_flag", Some("any_value"))
+      .expect(&["metric:state_change_with_extra_match:1"]),
   );
-
-  engine.process_state_change_with_reader(&state_change, &state_reader);
 
   // Verify the transition occurred
   setup
     .collector
     .assert_workflow_counter_eq(1, "state_change_with_extra_match", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that state change transitions fail when the extra matcher doesn't match.
@@ -619,32 +579,21 @@ async fn state_change_with_extra_state_matcher_no_match() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("extra_matcher_no_match_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-with-extra-state-matcher-no-match", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Set up a state reader with the WRONG value for required_flag
-  let mut state_reader = bd_state::InMemoryStateReader::new();
-  state_reader.insert(
-    bd_state::Scope::FeatureFlagExposure,
-    "required_flag",
-    bd_state::string_value("disabled"), // Wrong value!
+  engine.step(
+    &mut case,
+    log("state-change", 0).flag("required_flag", Some("disabled")),
   );
-
-  // Process state change - this should NOT match due to the extra matcher
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("any_value"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100).flag("trigger_flag", Some("any_value")),
   );
-
-  engine.process_state_change_with_reader(&state_change, &state_reader);
 
   // Verify the transition did NOT occur
   assert!(
@@ -656,6 +605,7 @@ async fn state_change_with_extra_state_matcher_no_match() {
       )
       .is_none()
   );
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -766,37 +716,29 @@ async fn state_change_with_multiple_state_conditions() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("multi_condition_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-with-multiple-state-conditions", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Set up state reader with secondary_flag = "ready"
-  let mut state_reader = bd_state::InMemoryStateReader::new();
-  state_reader.insert(
-    bd_state::Scope::FeatureFlagExposure,
-    "secondary_flag",
-    bd_state::string_value("ready"),
+  engine.step(
+    &mut case,
+    log("state-change", 0).flag("secondary_flag", Some("ready")),
   );
-
-  // Process state change - should match because both conditions are met
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("trigger_flag", Some("enabled"))
+      .expect(&["metric:multi_condition_metric:1"]),
   );
-
-  engine.process_state_change_with_reader(&state_change, &state_reader);
 
   // Verify the transition occurred
   setup
     .collector
     .assert_workflow_counter_eq(1, "multi_condition_metric", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that we can match against extracted fields during state change by comparing
@@ -834,46 +776,43 @@ async fn state_change_compares_state_to_extracted_field() {
       &[make_save_field_extraction("saved_tier", "tier")],
     );
 
-  let workflow = WorkflowBuilder::new("test", &[&a, &b, &c]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new(
+      "state-change-compares-state-to-extracted-field",
+      &[&a, &b, &c],
+    )
+    .build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Step 0: Start workflow in state A
-  engine.process_log(TestLog::new("init"));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Step 1: A -> B via log match with field extraction (tier="premium" extracted as saved_tier)
-  engine.process_log(TestLog::new("extract").with_tags(labels! { "tier" => "premium" }));
+  engine.step(&mut case, log("extract", 100).field("tier", "premium"));
   engine_assert_active_runs!(engine; 0; "B");
 
   // Step 2: B -> C via state change, where the extra matcher compares state to extracted field
   // Set state requirement="premium" (should match saved_tier="premium")
-  let mut state_reader = bd_state::InMemoryStateReader::new();
-  state_reader.insert(
-    bd_state::Scope::FeatureFlagExposure,
-    "requirement",
-    bd_state::string_value("premium"),
+  engine.step(
+    &mut case,
+    log("state-change", 200).flag("requirement", Some("premium")),
   );
-
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger",
-    bd_state::string_value("on"),
-    OffsetDateTime::now_utc(),
+  engine.step(
+    &mut case,
+    log("state-change", 300)
+      .flag("trigger", Some("on"))
+      .expect(&["metric:matched:1"]),
   );
-
-  engine.process_state_change_with_reader(&state_change, &state_reader);
 
   // Should transition to C because requirement state ("premium") equals saved_tier field
   // ("premium") The counter action should have been triggered, proving the extra matcher worked
   setup
     .collector
     .assert_workflow_counter_eq(1, "matched", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that state changes can match on global metadata fields passed in via FieldsRef.
@@ -919,44 +858,30 @@ async fn state_change_matches_on_global_metadata_fields() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("field_match_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-matches-on-global-metadata-fields", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Create initial run
-  engine.process_log(TestLog::new("init"));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process state change WITH global metadata fields
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
-  );
-
-  // Create fields that would come from global metadata
-  let fields = bd_test_helpers::workflow::make_tags(labels! { "device_id" => "test_device_123" });
-  let matching_fields = bd_log_primitives::LogFields::default();
-
-  // Process state change with fields
-  let fields_ref = bd_log_primitives::FieldsRef::new(&fields, &matching_fields);
-  engine.engine.process_event(
-    crate::workflow::WorkflowEvent::StateChange(&state_change, fields_ref, "state_change_session"),
-    &super::engine_test_helpers::EMPTY_BUFFER_IDS,
-    &bd_state::InMemoryStateReader::default(),
-    state_change.timestamp,
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("trigger_flag", Some("enabled"))
+      .field("device_id", "test_device_123")
+      .expect(&["metric:matched_on_field:1"]),
   );
 
   // Verify the transition occurred because the field matched
   setup
     .collector
     .assert_workflow_counter_eq(1, "matched_on_field", labels! {});
+  case.finish_engine().await;
 }
 
 // Tests that state changes can extract values from global metadata fields.
@@ -985,38 +910,23 @@ async fn state_change_extracts_global_metadata_fields() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("field_extraction_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-extracts-global-metadata-fields", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Create initial run
-  engine.process_log(TestLog::new("init"));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process state change with global metadata fields
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
-  );
-
-  // Create fields that would come from global metadata
-  let fields = bd_test_helpers::workflow::make_tags(labels! { "app_version" => "1.2.3" });
-  let matching_fields = bd_log_primitives::LogFields::default();
-
-  // Process state change with fields
-  let fields_ref = bd_log_primitives::FieldsRef::new(&fields, &matching_fields);
-  engine.engine.process_event(
-    crate::workflow::WorkflowEvent::StateChange(&state_change, fields_ref, "state_change_session"),
-    &super::engine_test_helpers::EMPTY_BUFFER_IDS,
-    &bd_state::InMemoryStateReader::default(),
-    state_change.timestamp,
+  engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("trigger_flag", Some("enabled"))
+      .field("app_version", "1.2.3")
+      .expect(&["metric:extraction_metric:1"]),
   );
 
   // Verify the metric was emitted with the extracted app_version field
@@ -1027,6 +937,7 @@ async fn state_change_extracts_global_metadata_fields() {
       "app_version_tag" => "1.2.3",
     },
   );
+  case.finish_engine().await;
 }
 
 // Tests that state changes can include global metadata fields in generated logs.
@@ -1063,41 +974,23 @@ async fn state_change_includes_fields_in_generated_log() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("generated_log_test", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("state-change-includes-fields-in-generated-log", &[&a, &b]).build(),
+  );
   let setup = Setup::new();
-
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // Create initial run
-  engine.process_log(TestLog::new("init"));
+  engine.step(&mut case, log("init", 0));
   engine_assert_active_runs!(engine; 0; "A");
 
   // Process state change with global metadata fields
-  let state_change = StateChange::inserted(
-    bd_state::Scope::FeatureFlagExposure,
-    "trigger_flag",
-    bd_state::string_value("enabled"),
-    OffsetDateTime::now_utc(),
-  );
-
-  // Create fields that would come from global metadata
-  let fields = bd_test_helpers::workflow::make_tags(labels! {
-    "device_id" => "device_abc",
-    "app_version" => "2.0.0",
-  });
-  let matching_fields = bd_log_primitives::LogFields::default();
-
-  // Process state change with fields
-  let fields_ref = bd_log_primitives::FieldsRef::new(&fields, &matching_fields);
-  let result = engine.engine.process_event(
-    crate::workflow::WorkflowEvent::StateChange(&state_change, fields_ref, "state_change_session"),
-    &super::engine_test_helpers::EMPTY_BUFFER_IDS,
-    &bd_state::InMemoryStateReader::default(),
-    state_change.timestamp,
+  let result = engine.step(
+    &mut case,
+    log("state-change", 100)
+      .flag("trigger_flag", Some("enabled"))
+      .field("device_id", "device_abc")
+      .field("app_version", "2.0.0"),
   );
 
   // Verify a log was generated
@@ -1120,4 +1013,5 @@ async fn state_change_includes_fields_in_generated_log() {
     .field_value("version")
     .expect("version field should exist");
   assert_eq!(version_field, "2.0.0");
+  case.finish_engine().await;
 }

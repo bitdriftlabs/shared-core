@@ -17,6 +17,7 @@ use crate::config::{Action, Config, FlushBufferId, WorkflowDebugMode, WorkflowsC
 use crate::engine::{ProcessLocalPendingFlushState, WorkflowsEngineConfig, WorkflowsEngineResult};
 use crate::fixture::{encode, export_engine};
 use crate::test::{MakeConfig, TestLog};
+use crate::workflow::workflow_test::workflow_case::{WorkflowCase, log};
 use crate::workflow::{
   CommandArtifactMetadata,
   CommandCancellationReason,
@@ -118,7 +119,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use std::vec;
 use time::OffsetDateTime;
 use time::ext::NumericalDuration;
@@ -2227,17 +2227,16 @@ async fn on_new_session_runs_before_first_log_in_session() {
     )],
   );
 
+  let mut case =
+    WorkflowCase::new(WorkflowBuilder::new("native-new-session", &[&a, &b, &c]).build());
   let setup = Setup::new();
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![WorkflowBuilder::new("1", &[&a, &b, &c]).make_config()],
-    ))
-    .await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
-  workflows_engine.process_log(
-    TestLog::new("foo")
-      .with_session("session-1")
-      .with_tags(labels! { "device_id" => "ios" }),
+  workflows_engine.step(
+    &mut case,
+    log("foo", 0)
+      .field("device_id", "ios")
+      .expect(&["metric:session_metric:1", "metric:log_metric:1"]),
   );
   setup
     .collector
@@ -2246,11 +2245,7 @@ async fn on_new_session_runs_before_first_log_in_session() {
     .collector
     .assert_workflow_counter_eq(1, "log_metric", labels! {});
 
-  workflows_engine.process_log(
-    TestLog::new("foo")
-      .with_session("session-1")
-      .with_tags(labels! { "device_id" => "android" }),
-  );
+  workflows_engine.step(&mut case, log("foo", 100).field("device_id", "android"));
   setup
     .collector
     .assert_workflow_counter_eq(1, "session_metric", labels! { "device_id" => "ios" });
@@ -2258,10 +2253,12 @@ async fn on_new_session_runs_before_first_log_in_session() {
     .collector
     .assert_workflow_counter_eq(1, "log_metric", labels! {});
 
-  workflows_engine.process_log(
-    TestLog::new("foo")
-      .with_session("session-2")
-      .with_tags(labels! { "device_id" => "android" }),
+  workflows_engine.step(
+    &mut case,
+    log("foo", 200)
+      .field("device_id", "android")
+      .session("session-2")
+      .expect(&["metric:session_metric:1", "metric:log_metric:1"]),
   );
   setup.collector.assert_workflow_counter_eq(
     1,
@@ -2271,6 +2268,14 @@ async fn on_new_session_runs_before_first_log_in_session() {
   setup
     .collector
     .assert_workflow_counter_eq(2, "log_metric", labels! {});
+  workflows_engine.step(&mut case, log("other", 300).session("session-2"));
+  // A step without a session should still be in session-2.
+  workflows_engine.step(&mut case, log("foo", 400));
+  assert_eq!(workflows_engine.state.session_id, "session-2");
+  setup
+    .collector
+    .assert_workflow_counter_eq(2, "log_metric", labels! {});
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -2418,38 +2423,33 @@ async fn persist_initial_state_timeout() {
       )],
     );
 
-  let workflows = vec![WorkflowBuilder::new("1", &[&a, &b, &c]).make_config()];
+  let mut case =
+    WorkflowCase::new(WorkflowBuilder::new("persist-initial-timeout", &[&a, &b, &c]).build());
   let setup = Setup::new();
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      workflows.clone(),
-    ))
-    .await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // This should start the timeout. And we should persist it.
-  workflows_engine
-    .process_log(TestLog::new("something else").with_now(datetime!(2023-01-01 00:00:00 UTC)));
+  workflows_engine.step(&mut case, log("something else", 0));
   engine_assert_active_runs!(workflows_engine; 0; "A");
   assert!(workflows_engine.needs_state_persistence);
   workflows_engine.maybe_persist(false).await;
   assert!(!workflows_engine.needs_state_persistence);
 
   let setup = Setup::new_with_sdk_directory(&setup.sdk_directory);
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      workflows,
-    ))
-    .await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
   engine_assert_active_runs!(workflows_engine; 0; "A");
 
   // The following will not match, will expire the timeout, and then set the timeout on the
   // initial state run.
-  workflows_engine
-    .process_log(TestLog::new("something else").with_now(datetime!(2023-01-01 00:00:01 UTC)));
+  workflows_engine.step(
+    &mut case,
+    log("something else", 1000).expect(&["metric:foo_metric:1"]),
+  );
   engine_assert_active_runs!(workflows_engine; 0; "A");
   setup
     .collector
     .assert_workflow_counter_eq(1, "foo_metric", labels! {});
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -2762,38 +2762,45 @@ async fn workflow_matches_after_restart() {
   let b = state("B");
   let c = state("C");
 
-  a = a.declare_transition(&b, rule!(message_equals("foo"); times 2));
-  let b = b.declare_transition(&c, rule!(message_equals("bar")));
+  a = a.declare_transition_with_actions(
+    &b,
+    rule!(message_equals("foo"); times 2),
+    &[make_emit_counter_action("hits", metric_value(1), vec![])],
+  );
+  let b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("bar")),
+    &[make_emit_counter_action("done", metric_value(1), vec![])],
+  );
 
-  let workflows = vec![WorkflowBuilder::new("1", &[&a, &b, &c]).make_config()];
+  let mut case = WorkflowCase::new(WorkflowBuilder::new("native-counted", &[&a, &b, &c]).build());
   let setup = Setup::new();
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      workflows.clone(),
-    ))
-    .await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // First match, but do not advance.
-  workflows_engine.process_log(TestLog::new("foo"));
+  workflows_engine.step(&mut case, log("foo", 0));
   engine_assert_active_runs!(workflows_engine; 0; "A");
 
   workflows_engine.maybe_persist(false).await;
 
   // Simulate restart and reload cached state.
   let setup = Setup::new_with_sdk_directory(&setup.sdk_directory);
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      workflows.clone(),
-    ))
-    .await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // Second match should advance after reload.
-  workflows_engine.process_log(TestLog::new("foo"));
+  workflows_engine.step(&mut case, log("foo", 100).expect(&["metric:hits:1"]));
   engine_assert_active_runs!(workflows_engine; 0; "A", "B");
 
   // Third match should advance to final state, completing the run.
-  workflows_engine.process_log(TestLog::new("bar"));
+  workflows_engine.step(&mut case, log("bar", 200).expect(&["metric:done:1"]));
   engine_assert_active_runs!(workflows_engine; 0; "A");
+  setup
+    .collector
+    .assert_workflow_counter_eq(1, "hits", labels! {});
+  setup
+    .collector
+    .assert_workflow_counter_eq(1, "done", labels! {});
+  case.finish_engine().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -3209,28 +3216,30 @@ async fn parallel_runs_matching_same_log_do_not_dedupe_emit_metric_actions() {
     )],
   );
 
-  let workflow = WorkflowBuilder::new("1", &[&a, &b, &c])
-    .with_parallel_execution(Some(3))
-    .make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("native-parallel", &[&a, &b, &c])
+      .with_parallel_execution(Some(3))
+      .build(),
+  );
 
   let setup = Setup::new();
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // Build two active runs at state B.
-  workflows_engine.process_log(TestLog::new("start"));
-  workflows_engine.process_log(TestLog::new("start"));
+  workflows_engine.step(&mut case, log("start", 0));
+  workflows_engine.step(&mut case, log("start", 100));
   engine_assert_active_runs!(workflows_engine; 0; "B", "B");
 
   // One log matches both runs; emit metric action should run twice.
-  workflows_engine.process_log(TestLog::new("hit"));
+  workflows_engine.step(
+    &mut case,
+    log("hit", 200).expect(&["metric:parallel_metric:1", "metric:parallel_metric:1"]),
+  );
 
   setup
     .collector
     .assert_workflow_counter_eq(2, "parallel_metric", labels! {});
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -3338,43 +3347,56 @@ async fn exclusive_workflow_duration_limit() {
   let c = state("C");
 
   a = a.declare_transition(&b, rule!(message_equals("foo")));
-  b = b.declare_transition(&c, rule!(message_equals("zar")));
+  b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("zar")),
+    &[make_emit_counter_action(
+      "completed",
+      metric_value(1),
+      vec![],
+    )],
+  );
 
-  let config = WorkflowBuilder::new("1", &[&a, &b, &c])
-    .with_log_limit(100)
-    .with_duration_limit(1.seconds())
-    .make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("native-duration-limit", &[&a, &b, &c])
+      .with_log_limit(100)
+      .with_duration_limit(1.seconds())
+      .build(),
+  );
 
   let setup = Setup::new();
-  let mut workflows_engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![config],
-    ))
-    .await;
-
-  let now = time::OffsetDateTime::now_utc();
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // * A new run is created.
   // * The newly created run doesn't match a log.
-  workflows_engine.process_log(TestLog::new("bar").with_occurred_at(now));
+  workflows_engine.step(&mut case, log("bar", 0));
   engine_assert_active_runs!(workflows_engine; 0; "A");
 
   // * The run matches a log and advances. It leaves its initial state.
-  workflows_engine.process_log(TestLog::new("foo").with_occurred_at(now + Duration::from_secs(2)));
+  workflows_engine.step(&mut case, log("foo", 2000));
   engine_assert_active_runs!(workflows_engine; 0; "B");
 
   // * A run in an initial state is created and added to the beginning of runs list.
   // * The run is not an initial state and has exceeded the maximum duration.
   // * The run is stopped.
-  workflows_engine
-    .process_log(TestLog::new("not matching").with_occurred_at(now + Duration::from_secs(4)));
+  workflows_engine.step(&mut case, log("not matching", 4000));
   assert_eq!(workflows_engine.state.workflows[0].runs().len(), 1);
   engine_assert_active_runs!(workflows_engine; 0; "A");
 
   // * A new run in an initial state is created.
   // * The new run matches a log and advances.
-  workflows_engine.process_log(TestLog::new("foo").with_occurred_at(now + Duration::from_secs(4)));
+  workflows_engine.step(&mut case, log("foo", 4000));
   engine_assert_active_runs!(workflows_engine; 0; "B");
+  // Finishing exactly at the limit is allowed. One millisecond later the run expires.
+  workflows_engine.step(&mut case, log("zar", 5000).expect(&["metric:completed:1"]));
+  workflows_engine.step(&mut case, log("foo", 6000));
+  workflows_engine.step(&mut case, log("zar", 7001));
+  workflows_engine.step(&mut case, log("foo", 8000));
+  workflows_engine.step(&mut case, log("zar", 8500).expect(&["metric:completed:1"]));
+  setup
+    .collector
+    .assert_workflow_counter_eq(2, "completed", labels! {});
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -3393,23 +3415,22 @@ async fn duration_expiry_is_persisted() {
         rule!(message_equals("start")),
         &actions,
       );
-      let builder = WorkflowBuilder::new("workflow", &[&start, &active, &terminal])
-        .with_duration_limit(1.seconds());
+      let id = format!("duration-expiry-parallel-{parallel}-tracing-{tracing}");
+      let builder =
+        WorkflowBuilder::new(&id, &[&start, &active, &terminal]).with_duration_limit(1.seconds());
       let builder = if parallel {
         builder.with_parallel_execution(Some(3))
       } else {
         builder
       };
-      let config = builder.make_config();
+      let mut case = WorkflowCase::new(builder.build());
       let setup = Setup::new();
-      let mut engine = setup
-        .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-          vec![config.clone()],
-        ))
-        .await;
-      let started_at = datetime!(2026-01-01 00:00 UTC);
+      let mut engine = setup.make_case_engine(&case).await;
 
-      engine.process_log(TestLog::new("start").with_occurred_at(started_at));
+      engine.step(
+        &mut case,
+        log("start", 0).expect(if tracing { &["startTracing"] } else { &[] }),
+      );
       engine_assert_active_runs!(engine; 0; "active");
       assert_eq!(engine.is_tracing_active(), tracing);
       engine.maybe_persist(true).await;
@@ -3417,7 +3438,7 @@ async fn duration_expiry_is_persisted() {
       let persisted_state = setup.make_state_store().load().await.unwrap();
       assert_eq!(persisted_state.workflows[0].runs().len(), 1);
 
-      engine.process_log(TestLog::new("not matching").with_occurred_at(started_at + 2.seconds()));
+      engine.step(&mut case, log("not matching", 2000));
       engine_assert_active_runs!(engine; 0; "start");
       assert!(!engine.is_tracing_active());
       assert!(
@@ -3440,15 +3461,12 @@ async fn duration_expiry_is_persisted() {
       let persisted_state = setup.make_state_store().load().await.unwrap();
       assert_eq!(persisted_state.workflows.len(), 0);
       assert_eq!(persisted_state.active_run_tracing_count, 0);
-      let mut engine = setup
-        .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-          vec![config],
-        ))
-        .await;
+      let mut engine = setup.make_case_engine(&case).await;
       assert_eq!(engine.state.workflows[0].runs().len(), 0);
       assert!(!engine.is_tracing_active());
-      engine.process_log(TestLog::new("not matching").with_occurred_at(started_at + 3.seconds()));
+      engine.step(&mut case, log("not matching", 3000));
       assert!(!engine.needs_state_persistence);
+      case.finish_engine().await;
     }
   }
 }
@@ -3469,20 +3487,20 @@ async fn parallel_duration_expiry_preserves_surviving_run() {
       rule!(message_equals("start newer")),
       &[make_start_tracing_action()],
     );
-  let config = WorkflowBuilder::new("workflow", &[&start, &older, &newer, &terminal])
-    .with_parallel_execution(Some(3))
-    .with_duration_limit(3.seconds())
-    .make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("parallel-duration", &[&start, &older, &newer, &terminal])
+      .with_parallel_execution(Some(3))
+      .with_duration_limit(3.seconds())
+      .build(),
+  );
   let setup = Setup::new();
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![config.clone()],
-    ))
-    .await;
-  let started_at = datetime!(2026-01-01 00:00 UTC);
+  let mut engine = setup.make_case_engine(&case).await;
 
-  engine.process_log(TestLog::new("start older").with_occurred_at(started_at));
-  engine.process_log(TestLog::new("start newer").with_occurred_at(started_at + 2.seconds()));
+  engine.step(&mut case, log("start older", 0).expect(&["startTracing"]));
+  engine.step(
+    &mut case,
+    log("start newer", 2000).expect(&["startTracing"]),
+  );
   engine_assert_active_runs!(engine; 0; "newer", "older");
   assert_eq!(engine.state.active_run_tracing_count, 2);
   engine.maybe_persist(true).await;
@@ -3491,7 +3509,7 @@ async fn parallel_duration_expiry_preserves_surviving_run() {
   assert_eq!(persisted_state.workflows[0].runs().len(), 2);
   assert_eq!(persisted_state.active_run_tracing_count, 2);
 
-  engine.process_log(TestLog::new("not matching").with_occurred_at(started_at + 4.seconds()));
+  engine.step(&mut case, log("not matching", 4000));
   engine_assert_active_runs!(engine; 0; "start", "newer");
   assert_eq!(engine.state.active_run_tracing_count, 1);
   assert!(engine.needs_state_persistence);
@@ -3511,19 +3529,16 @@ async fn parallel_duration_expiry_preserves_surviving_run() {
   let persisted_state = setup.make_state_store().load().await.unwrap();
   assert_eq!(persisted_state.workflows[0].runs().len(), 1);
   assert_eq!(persisted_state.active_run_tracing_count, 1);
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![config],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
   engine_assert_active_runs!(engine; 0; "newer");
   assert_eq!(engine.state.active_run_tracing_count, 1);
   assert!(engine.is_tracing_active());
 
-  engine.process_log(TestLog::new("finish newer").with_occurred_at(started_at + 4.seconds()));
+  engine.step(&mut case, log("finish newer", 4000));
   engine_assert_active_runs!(engine; 0; "start");
   assert_eq!(engine.state.active_run_tracing_count, 0);
   assert!(!engine.is_tracing_active());
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -3576,10 +3591,9 @@ async fn log_without_destination() {
     )],
   );
 
+  let mut case = WorkflowCase::new(WorkflowBuilder::new("flush-no-destination", &[&a, &b]).build());
   let workflows_engine_config = WorkflowsEngineConfig::new(
-    WorkflowsConfiguration::new_with_workflow_configurations(vec![
-      WorkflowBuilder::new("1", &[&a, &b]).make_config(),
-    ]),
+    WorkflowsConfiguration::new_with_workflow_configurations(vec![case.config.clone()]),
     TinySet::from(["trigger_buffer_id".into()]),
     TinySet::from(["continuous_buffer_id".into()]),
   );
@@ -3589,7 +3603,7 @@ async fn log_without_destination() {
   let mut workflows_engine = setup.make_workflows_engine(workflows_engine_config).await;
   workflows_engine.log_destination_buffer_ids = TinySet::default();
 
-  let result = workflows_engine.process_log(TestLog::new("foo"));
+  let result = workflows_engine.step(&mut case, log("foo", 0).expect(&["capture"]));
 
   assert_eq!(
     WorkflowsEngineResult {
@@ -3606,6 +3620,7 @@ async fn log_without_destination() {
     },
     result
   );
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -4486,19 +4501,18 @@ async fn workflows_state_is_purged_when_session_id_changes() {
   a = a.declare_transition(&b, rule!(message_equals("foo"); times 10));
   b = b.declare_transition(&c, rule!(message_equals("bar")));
 
-  let engine_config = WorkflowsEngineConfig::new_with_workflow_configurations(vec![
-    WorkflowBuilder::new("1", &[&a, &b, &c]).make_config(),
-  ]);
+  let mut case =
+    WorkflowCase::new(WorkflowBuilder::new("purge-on-session-change", &[&a, &b, &c]).build());
 
   let setup = Setup::new();
-  let mut workflows_engine = setup.make_workflows_engine(engine_config.clone()).await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // Session ID is empty on first engine initialization.
   assert_eq!(workflows_engine.state.session_id, "");
   // No traversals as no log has been processed yet.
   assert_eq!(workflows_engine.state.workflows[0].runs(), []);
 
-  workflows_engine.process_log(TestLog::new("foo").with_session("foo_session"));
+  workflows_engine.step(&mut case, log("foo", 0).session("foo_session"));
 
   // Session ID captured from a process log.
   assert_eq!("foo_session", workflows_engine.state.session_id);
@@ -4508,7 +4522,7 @@ async fn workflows_state_is_purged_when_session_id_changes() {
   assert!(!workflows_engine.needs_state_persistence);
 
   let setup = Setup::new_with_sdk_directory(&setup.sdk_directory);
-  let mut workflows_engine = setup.make_workflows_engine(engine_config).await;
+  let mut workflows_engine = setup.make_case_engine(&case).await;
 
   // Read saved session ID from disk.
   assert_eq!("foo_session", workflows_engine.state.session_id);
@@ -4516,7 +4530,7 @@ async fn workflows_state_is_purged_when_session_id_changes() {
   engine_assert_active_runs!(workflows_engine; 0; "A");
 
   // Process a log with a new session ID.
-  workflows_engine.process_log(TestLog::new("bar").with_session("bar_session"));
+  workflows_engine.step(&mut case, log("bar", 100).session("bar_session"));
 
   // Session ID changed.
   assert_eq!("bar_session", workflows_engine.state.session_id);
@@ -4546,6 +4560,7 @@ async fn workflows_state_is_purged_when_session_id_changes() {
       .iter()
       .all(Workflow::is_in_initial_state)
   );
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -4662,40 +4677,61 @@ async fn test_exclusive_workflow_state_reset() {
   let mut c = state("C");
   let d = state("D");
 
-  a = a.declare_transition(&b, rule!(message_equals("foo")));
-  b = b.declare_transition(&c, rule!(message_equals("bar")));
+  a = a.declare_transition_with_actions(
+    &b,
+    rule!(message_equals("foo")),
+    &[make_emit_counter_action("started", metric_value(1), vec![])],
+  );
+  b = b.declare_transition_with_actions(
+    &c,
+    rule!(message_equals("bar")),
+    &[make_emit_counter_action(
+      "finished",
+      metric_value(1),
+      vec![],
+    )],
+  );
   c = c.declare_transition(&d, rule!(message_equals("dar")));
 
-  let workflow = WorkflowBuilder::new("1", &[&a, &b, &c, &d]).make_config();
+  let mut case =
+    WorkflowCase::new(WorkflowBuilder::new("native-exclusive-reset", &[&a, &b, &c, &d]).build());
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // The log matches the transition coming out of the currently active node and workflow moves to
   // state `B`.
-  engine.process_log(TestLog::new("foo"));
+  engine.step(&mut case, log("foo", 0).expect(&["metric:started:1"]));
   engine_assert_active_runs!(engine; 0; "B");
 
   // * A new initial state run is created and added to the beginning of runs list so that the
   //   workflow has a run that's in an initial state.
   // * The log matches the transition coming out of the currently active node and workflow moves to
   //   state `C`.
-  engine.process_log(TestLog::new("bar"));
+  engine.step(&mut case, log("bar", 100).expect(&["metric:finished:1"]));
   engine_assert_active_runs!(engine; 0; "A", "C");
 
   // The log is not matched by any of the runs.
-  engine.process_log(TestLog::new("not matching"));
+  engine.step(&mut case, log("not matching", 200));
   engine_assert_active_runs!(engine; 0;  "A", "C");
 
   // * The log is not matched by the run that's not in an initial state.
   // * The log is matched by the run that's in an initial state. That causes the state advancement
   //   of the run and the removal of the other run.
-  engine.process_log(TestLog::new("foo"));
+  engine.step(&mut case, log("foo", 300).expect(&["metric:started:1"]));
   engine_assert_active_runs!(engine; 0; "B");
+  // A second consecutive start must replace the run and emit just one completion.
+  engine.step(&mut case, log("foo", 400).expect(&["metric:started:1"]));
+  engine_assert_active_runs!(engine; 0; "B");
+  engine.step(&mut case, log("bar", 500).expect(&["metric:finished:1"]));
+  engine_assert_active_runs!(engine; 0; "A", "C");
+  setup
+    .collector
+    .assert_workflow_counter_eq(3, "started", labels! {});
+  setup
+    .collector
+    .assert_workflow_counter_eq(2, "finished", labels! {});
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -4713,29 +4749,28 @@ async fn test_exclusive_workflow_potential_fork() {
   c = c.declare_transition(&d, rule!(message_equals("foo")));
   d = d.declare_transition(&e, rule!(message_equals("zar")));
 
-  let workflow = WorkflowBuilder::new("1", &[&a, &b, &c, &d, &e]).make_config();
+  let mut case = WorkflowCase::new(
+    WorkflowBuilder::new("exclusive-potential-fork", &[&a, &b, &c, &d, &e]).build(),
+  );
   let setup = Setup::new();
 
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
+  let mut engine = setup.make_case_engine(&case).await;
 
   // The log matches and workflow moves to state B.
-  engine.process_log(TestLog::new("foo"));
+  engine.step(&mut case, log("foo", 0));
   engine_assert_active_runs!(engine; 0; "B");
 
   // * A new run is created and added to the beginning of runs list so that the workflow has a run
   //   that's in an initial state.
   // * The log matches and workflow moves to state C.
-  engine.process_log(TestLog::new("bar"));
+  engine.step(&mut case, log("bar", 100));
   engine_assert_active_runs!(engine; 0; "A", "C");
 
   // The log matches transition from state `C` to `D` and at the same it matches the transition from
   // an initial state `A` to `B`. In this case, the workflow advances using `C` to `D` transition.
-  engine.process_log(TestLog::new("foo"));
+  engine.step(&mut case, log("foo", 200));
   engine_assert_active_runs!(engine; 0; "A", "D");
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -5010,20 +5045,12 @@ async fn generate_log_action() {
     &[make_save_timestamp_extraction("timestamp2")],
   );
 
-  let workflow = WorkflowBuilder::new("1", &[&a, &b, &c]).make_config();
-  let mut engine = setup
-    .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
-      vec![workflow],
-    ))
-    .await;
-  let result = engine.process_log(
-    TestLog::new("foo")
-      .with_tags(labels! { "field1" => "value1" })
-      .with_occurred_at(datetime!(2023-01-01 00:00:00 UTC)),
-  );
+  let mut case =
+    WorkflowCase::new(WorkflowBuilder::new("generate-log-action", &[&a, &b, &c]).build());
+  let mut engine = setup.make_case_engine(&case).await;
+  let result = engine.step(&mut case, log("foo", 0).field("field1", "value1"));
   assert!(result.logs_to_inject.is_empty());
-  let result = engine
-    .process_log(TestLog::new("bar").with_occurred_at(datetime!(2023-01-01 00:00:00.003 UTC)));
+  let result = engine.step(&mut case, log("bar", 3));
   assert_eq!(
     result.logs_to_inject.into_values().collect_vec(),
     vec![Log {
@@ -5042,6 +5069,7 @@ async fn generate_log_action() {
       capture_session: None,
     }]
   );
+  case.finish_engine().await;
 }
 
 #[tokio::test]
@@ -5397,11 +5425,11 @@ async fn start_tracing_carries_into_streaming_until_streaming_ends() {
     ],
   );
 
-  let workflow = WorkflowBuilder::new("wf", &[&a, &b]).make_config();
+  let mut case = WorkflowCase::new(WorkflowBuilder::new("tracing-stream-end", &[&a, &b]).build());
   let setup = Setup::new();
   let mut engine = setup
     .make_workflows_engine(WorkflowsEngineConfig::new(
-      WorkflowsConfiguration::new_with_workflow_configurations(vec![workflow]),
+      WorkflowsConfiguration::new_with_workflow_configurations(vec![case.config.clone()]),
       TinySet::from(["trigger_buffer_id".into()]),
       TinySet::from(["continuous_buffer_id".into()]),
     ))
@@ -5410,7 +5438,10 @@ async fn start_tracing_carries_into_streaming_until_streaming_ends() {
 
   engine.set_awaiting_logs_upload_intent_decisions(vec![IntentDecision::UploadImmediately]);
 
-  let result = engine.process_log(TestLog::new("trigger-tracing-streaming"));
+  let result = engine.step(
+    &mut case,
+    log("trigger-tracing-streaming", 0).expect(&["startTracing", "capture"]),
+  );
   assert!(result.is_tracing_active);
 
   // Approve the flush action and start streaming.
@@ -5426,11 +5457,12 @@ async fn start_tracing_carries_into_streaming_until_streaming_ends() {
   engine.mark_flush_completed(&flush.flush_id);
 
   // First log is still streamed (termination is checked before incrementing streamed count).
-  let result = engine.process_log(TestLog::new("non-matching"));
+  let result = engine.step(&mut case, log("non-matching", 100).expect(&["stream"]));
   assert!(result.is_tracing_active);
 
   // Next event terminates streaming and tracing lease ends.
-  let result = engine.process_log(TestLog::new("non-matching-2"));
+  let result = engine.step(&mut case, log("non-matching-2", 200));
   assert!(!result.is_tracing_active);
   assert!(!engine.engine.is_tracing_active());
+  case.finish_engine().await;
 }

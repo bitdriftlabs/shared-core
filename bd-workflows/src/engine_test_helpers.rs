@@ -14,6 +14,7 @@ use crate::engine::{
   WorkflowsEngineResult,
 };
 use crate::test::TestLog;
+use crate::workflow::workflow_test::workflow_case::{EngineEffects, Step, WorkflowCase};
 use crate::workflow::{WorkflowDebugStateMap, WorkflowEvent, WorkflowTransitionDebugState};
 use bd_api::DataUpload;
 use bd_api::upload::{IntentDecision, IntentResponse, UploadResponse};
@@ -142,6 +143,27 @@ impl<C: Counter, H: Histogram> AnnotatedWorkflowsEngine<C, H> {
 
       task_handle,
     }
+  }
+
+  pub fn step(&mut self, case: &mut WorkflowCase, step: Step<'_>) -> WorkflowsEngineResult<'_> {
+    case.step_with_engine(step, |event, reader, now| {
+      let buffers = match event {
+        WorkflowEvent::StateChange(..) => &*EMPTY_BUFFER_IDS,
+        _ => &self.log_destination_buffer_ids,
+      };
+      let result = self.engine.process_event(event, buffers, reader, now);
+      let mut buffer_ids: Vec<_> = buffers.iter().map(ToString::to_string).collect();
+      buffer_ids.sort_unstable();
+      let effects = EngineEffects {
+        buffer_ids,
+        streamed: result
+          .log_destination_buffer_ids
+          .iter()
+          .any(|id| !buffers.contains(id)),
+        tracing_active: Some(result.is_tracing_active),
+      };
+      (result, effects)
+    })
   }
 
   pub fn process_log(&mut self, log: TestLog) -> WorkflowsEngineResult<'_> {
@@ -374,6 +396,18 @@ impl Setup {
       collector,
       sdk_directory: sdk_directory.clone(),
     }
+  }
+
+  pub async fn make_case_engine(
+    &self,
+    case: &WorkflowCase,
+  ) -> AnnotatedWorkflowsEngine<bd_client_stats_store::Counter, bd_client_stats_store::Histogram>
+  {
+    self
+      .make_workflows_engine(WorkflowsEngineConfig::new_with_workflow_configurations(
+        vec![case.config.clone()],
+      ))
+      .await
   }
 
   // Can be called at most once for each created `Setup`. Calling it more than once
