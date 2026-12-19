@@ -855,6 +855,7 @@ dependencies = [
  "bd-shutdown",
  "bd-test-helpers",
  "bd-test-helpers-core",
+ "bd-tls",
  "bd-workspace-hack",
  "bytes",
  "ctor",
@@ -1524,6 +1525,7 @@ dependencies = [
  "bd-session-replay",
  "bd-stats-common",
  "bd-time",
+ "bd-tls",
  "bd-workspace-hack",
  "flate2",
  "futures",
@@ -1537,6 +1539,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "prometheus",
  "protobuf 4.0.0-alpha.0",
+ "rustls",
  "serde",
  "tempfile",
  "time",
@@ -1570,6 +1573,14 @@ dependencies = [
  "rand 0.10.5",
  "time",
  "tokio",
+]
+
+[[package]]
+name = "bd-tls"
+version = "1.0.0"
+dependencies = [
+ "bd-workspace-hack",
+ "rustls",
 ]
 
 [[package]]

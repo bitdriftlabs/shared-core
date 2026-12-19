@@ -62,6 +62,7 @@ members = [
   "bd-test-helpers",
   "bd-test-helpers-core",
   "bd-time",
+  "bd-tls",
   "bd-workflows",
   "bd-workflow-bench",
   "bd-workspace-hack",
@@ -182,6 +183,7 @@ reqwest      = { version = "0.13.5", features = ["deflate", "json"] }
 ripsaw       = { git = "https://github.com/bitdriftlabs/ripsaw.git" }
 rstest       = "0.29.1"
 rstest_reuse = "0.7.2"
+rustls       = { version = "0.23.49", default-features = false, features = ["std"] }
 serde        = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json   = "1.0.157"
 serde_yaml   = "0.9.34"

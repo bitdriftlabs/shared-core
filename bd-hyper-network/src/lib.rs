@@ -326,13 +326,11 @@ fn make_http_connector() -> HttpConnector {
 }
 
 fn make_tls_connector() -> anyhow::Result<HttpsConnector<HttpConnector>> {
-  #[allow(
-    deprecated,
-    reason = "Honor the SDK's configured provider or the process default"
-  )]
+  let provider = bd_tls::crypto_provider()
+    .ok_or_else(|| anyhow::anyhow!("HTTPS requires a Rustls crypto provider"))?;
   Ok(
     HttpsConnectorBuilder::new()
-      .with_native_roots()?
+      .with_provider_and_native_roots(provider)?
       .https_or_http()
       .enable_http2()
       .wrap_connector(make_http_connector()),
