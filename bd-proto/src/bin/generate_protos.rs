@@ -21,7 +21,7 @@ const GENERATED_HEADER: &str = r"// proto - bitdrift's client/server API definit
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 ";
 
-const FLATC_VERSION: &str = "25.9.23";
+const FLATC_VERSION: &str = "26.12.11";
 
 fn handle_codegen_result<E: Display>(result: Result<(), E>) {
   if let Err(error) = result {
@@ -138,7 +138,7 @@ fn verify_flatc_version(flatc: &flatc_rust::Flatc) {
   assert_eq!(
     version.version(),
     FLATC_VERSION,
-    "flatc must match the pinned FlatBuffers version",
+    "flatc must match the vendored FlatBuffers release",
   );
 }
 
