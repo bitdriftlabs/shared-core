@@ -1,0 +1,14 @@
+[package]
+edition      = "2024"
+license-file = "../LICENSE.polyform"
+name         = "bd-tls"
+publish      = false
+version      = "1.0.0"
+
+[features]
+aws-lc-rs = ["rustls/aws-lc-rs"]
+ring      = ["rustls/ring"]
+
+[dependencies]
+bd-workspace-hack.workspace = true
+rustls.workspace            = true

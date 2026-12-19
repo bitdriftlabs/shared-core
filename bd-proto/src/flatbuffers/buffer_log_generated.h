@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
-              FLATBUFFERS_VERSION_MINOR == 9 &&
-              FLATBUFFERS_VERSION_REVISION == 23,
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
+              FLATBUFFERS_VERSION_MINOR == 12 &&
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 #include "common_generated.h"
@@ -121,7 +121,8 @@ struct Log FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<::flatbuffers::Offset<::flatbuffers::String>> *stream_ids() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<::flatbuffers::String>> *>(VT_STREAM_IDS);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint32_t>(verifier, VT_LOG_LEVEL, 4) &&
            VerifyField<uint8_t>(verifier, VT_MESSAGE_TYPE, 1) &&
@@ -256,14 +257,16 @@ inline const bitdrift_public::fbs::logging::v1::Log *GetSizePrefixedLog(const vo
   return ::flatbuffers::GetSizePrefixedRoot<bitdrift_public::fbs::logging::v1::Log>(buf);
 }
 
+template <bool B = false>
 inline bool VerifyLogBuffer(
-    ::flatbuffers::Verifier &verifier) {
-  return verifier.VerifyBuffer<bitdrift_public::fbs::logging::v1::Log>(nullptr);
+    ::flatbuffers::VerifierTemplate<B> &verifier) {
+  return verifier.template VerifyBuffer<bitdrift_public::fbs::logging::v1::Log>(nullptr);
 }
 
+template <bool B = false>
 inline bool VerifySizePrefixedLogBuffer(
-    ::flatbuffers::Verifier &verifier) {
-  return verifier.VerifySizePrefixedBuffer<bitdrift_public::fbs::logging::v1::Log>(nullptr);
+    ::flatbuffers::VerifierTemplate<B> &verifier) {
+  return verifier.template VerifySizePrefixedBuffer<bitdrift_public::fbs::logging::v1::Log>(nullptr);
 }
 
 inline void FinishLogBuffer(

@@ -53,6 +53,9 @@ use http_body_util::StreamBody;
 use log_upload::LogUpload;
 use protobuf::MessageField;
 use protobuf::well_known_types::timestamp::Timestamp;
+use rustls::ServerConfig;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,6 +65,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
+use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::ReceiverStream;
 use tower::Service;
 
@@ -1122,11 +1126,6 @@ async fn serve(
   let listener = TcpListener::from_std(listener).unwrap();
 
   if tls {
-    use tokio_rustls::TlsAcceptor;
-    use tokio_rustls::rustls::ServerConfig;
-    use tokio_rustls::rustls::pki_types::pem::PemObject;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
-
     // Embed the strings into the source file instead of reading from file - this works better
     // on iOS where the files aren't easily available at runtime.
     let cert = include_str!("certs/Bitdrift.crt");
@@ -1137,7 +1136,10 @@ async fn serve(
       .unwrap();
     let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap();
 
-    let config = ServerConfig::builder()
+    let provider = bd_tls::crypto_provider().expect("test HTTPS server requires a Rustls provider");
+    let config = ServerConfig::builder_with_provider(provider)
+      .with_safe_default_protocol_versions()
+      .unwrap()
       .with_no_client_auth()
       .with_single_cert(certs, key)
       .unwrap();

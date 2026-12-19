@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
-              FLATBUFFERS_VERSION_MINOR == 9 &&
-              FLATBUFFERS_VERSION_REVISION == 23,
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
+              FLATBUFFERS_VERSION_MINOR == 12 &&
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 namespace bitdrift_public {
@@ -75,8 +75,10 @@ template<> struct DataTraits<bitdrift_public::fbs::common::v1::BinaryData> {
   static const Data enum_value = Data_binary_data;
 };
 
-bool VerifyData(::flatbuffers::Verifier &verifier, const void *obj, Data type);
-bool VerifyDataVector(::flatbuffers::Verifier &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types);
+template <bool B = false>
+bool VerifyData(::flatbuffers::VerifierTemplate<B> &verifier, const void *obj, Data type);
+template <bool B = false>
+bool VerifyDataVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types);
 
 struct StringData FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef StringDataBuilder Builder;
@@ -86,7 +88,8 @@ struct StringData FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *data() const {
     return GetPointer<const ::flatbuffers::String *>(VT_DATA);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffsetRequired(verifier, VT_DATA) &&
            verifier.VerifyString(data()) &&
@@ -142,7 +145,8 @@ struct BinaryData FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<uint8_t> *data() const {
     return GetPointer<const ::flatbuffers::Vector<uint8_t> *>(VT_DATA);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_DATA_TYPE) &&
            verifier.VerifyString(data_type()) &&
@@ -219,7 +223,8 @@ struct Field FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const bitdrift_public::fbs::common::v1::BinaryData *value_as_binary_data() const {
     return value_type() == bitdrift_public::fbs::common::v1::Data_binary_data ? static_cast<const bitdrift_public::fbs::common::v1::BinaryData *>(value()) : nullptr;
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffsetRequired(verifier, VT_KEY) &&
            verifier.VerifyString(key()) &&
@@ -301,7 +306,8 @@ struct Timestamp FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   int32_t nanos() const {
     return GetField<int32_t>(VT_NANOS, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<int64_t>(verifier, VT_SECONDS, 8) &&
            VerifyField<int32_t>(verifier, VT_NANOS, 4) &&
@@ -340,7 +346,8 @@ inline ::flatbuffers::Offset<Timestamp> CreateTimestamp(
   return builder_.Finish();
 }
 
-inline bool VerifyData(::flatbuffers::Verifier &verifier, const void *obj, Data type) {
+template <bool B>
+inline bool VerifyData(::flatbuffers::VerifierTemplate<B> &verifier, const void *obj, Data type) {
   switch (type) {
     case Data_NONE: {
       return true;
@@ -357,7 +364,8 @@ inline bool VerifyData(::flatbuffers::Verifier &verifier, const void *obj, Data 
   }
 }
 
-inline bool VerifyDataVector(::flatbuffers::Verifier &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
+template <bool B>
+inline bool VerifyDataVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {

@@ -1,0 +1,16 @@
+load("@crates//bd-tls:data.bzl", "all_crate_deps", "crate_data")
+load("//tools/rust:tests.bzl", "rust_library_with_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library_with_test(
+    name = "bd-tls",
+    srcs = glob(["src/*.rs"]),
+    crate_data = crate_data(),
+    crate_features = ["aws-lc-rs"],
+    crate_name = "bd_tls",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    test_crate_features = ["aws-lc-rs"],
+    deps = all_crate_deps(normal = True),
+)
