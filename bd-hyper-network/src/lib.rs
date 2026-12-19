@@ -326,6 +326,10 @@ fn make_http_connector() -> HttpConnector {
 }
 
 fn make_tls_connector() -> anyhow::Result<HttpsConnector<HttpConnector>> {
+  #[allow(
+    deprecated,
+    reason = "Honor the SDK's configured provider or the process default"
+  )]
   Ok(
     HttpsConnectorBuilder::new()
       .with_native_roots()?

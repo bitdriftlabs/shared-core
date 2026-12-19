@@ -1137,6 +1137,10 @@ async fn serve(
       .unwrap();
     let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap();
 
+    #[allow(
+      deprecated,
+      reason = "Test callers select the provider through features or process configuration"
+    )]
     let config = ServerConfig::builder()
       .with_no_client_auth()
       .with_single_cert(certs, key)
