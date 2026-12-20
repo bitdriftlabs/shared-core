@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
-              FLATBUFFERS_VERSION_MINOR == 9 &&
-              FLATBUFFERS_VERSION_REVISION == 23,
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
+              FLATBUFFERS_VERSION_MINOR == 12 &&
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 #include "common_generated.h"
@@ -204,33 +204,42 @@ enum Platform : int8_t {
   Platform_Android = 1,
   Platform_iOS = 2,
   Platform_macOS = 3,
+  Platform_tvOS = 4,
+  Platform_visionOS = 5,
+  Platform_watchOS = 6,
   Platform_MIN = Platform_Unknown,
-  Platform_MAX = Platform_macOS
+  Platform_MAX = Platform_watchOS
 };
 
-inline const Platform (&EnumValuesPlatform())[4] {
+inline const Platform (&EnumValuesPlatform())[7] {
   static const Platform values[] = {
     Platform_Unknown,
     Platform_Android,
     Platform_iOS,
-    Platform_macOS
+    Platform_macOS,
+    Platform_tvOS,
+    Platform_visionOS,
+    Platform_watchOS
   };
   return values;
 }
 
 inline const char * const *EnumNamesPlatform() {
-  static const char * const names[5] = {
+  static const char * const names[8] = {
     "Unknown",
     "Android",
     "iOS",
     "macOS",
+    "tvOS",
+    "visionOS",
+    "watchOS",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNamePlatform(Platform e) {
-  if (::flatbuffers::IsOutRange(e, Platform_Unknown, Platform_macOS)) return "";
+  if (::flatbuffers::IsOutRange(e, Platform_Unknown, Platform_watchOS)) return "";
   const size_t index = static_cast<size_t>(e);
   return EnumNamesPlatform()[index];
 }
@@ -717,8 +726,10 @@ template<> struct CrashInfoDetailsTraits<bitdrift_public::fbs::issue_reporting::
   static const CrashInfoDetails enum_value = CrashInfoDetails_AppleCrashDetails;
 };
 
-bool VerifyCrashInfoDetails(::flatbuffers::Verifier &verifier, const void *obj, CrashInfoDetails type);
-bool VerifyCrashInfoDetailsVector(::flatbuffers::Verifier &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types);
+template <bool B = false>
+bool VerifyCrashInfoDetails(::flatbuffers::VerifierTemplate<B> &verifier, const void *obj, CrashInfoDetails type);
+template <bool B = false>
+bool VerifyCrashInfoDetailsVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types);
 
 FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(8) Timestamp FLATBUFFERS_FINAL_CLASS {
  private:
@@ -798,7 +809,8 @@ struct AppBuildNumber FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *cf_bundle_version() const {
     return GetPointer<const ::flatbuffers::String *>(VT_CF_BUNDLE_VERSION);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<int64_t>(verifier, VT_VERSION_CODE, 8) &&
            VerifyOffset(verifier, VT_CF_BUNDLE_VERSION) &&
@@ -864,7 +876,8 @@ struct ProcessorUsage FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint8_t used_percent() const {
     return GetField<uint8_t>(VT_USED_PERCENT, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint64_t>(verifier, VT_DURATION_SECONDS, 8) &&
            VerifyField<uint8_t>(verifier, VT_USED_PERCENT, 1) &&
@@ -970,7 +983,8 @@ struct AppMetrics FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *bundle_path() const {
     return GetPointer<const ::flatbuffers::String *>(VT_BUNDLE_PATH);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_APP_ID) &&
            verifier.VerifyString(app_id()) &&
@@ -1162,7 +1176,8 @@ struct OSBuild FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *kern_osversion() const {
     return GetPointer<const ::flatbuffers::String *>(VT_KERN_OSVERSION);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_VERSION) &&
            verifier.VerifyString(version()) &&
@@ -1250,7 +1265,8 @@ struct PowerMetrics FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint8_t charge_percent() const {
     return GetField<uint8_t>(VT_CHARGE_PERCENT, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<int8_t>(verifier, VT_POWER_STATE, 1) &&
            VerifyField<uint8_t>(verifier, VT_CHARGE_PERCENT, 1) &&
@@ -1308,7 +1324,8 @@ struct Display FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint32_t density_dpi() const {
     return GetField<uint32_t>(VT_DENSITY_DPI, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint32_t>(verifier, VT_HEIGHT, 4) &&
            VerifyField<uint32_t>(verifier, VT_WIDTH, 4) &&
@@ -1420,7 +1437,8 @@ struct DeviceMetrics FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint8_t thermal_state() const {
     return GetField<uint8_t>(VT_THERMAL_STATE, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<bitdrift_public::fbs::issue_reporting::v1::Timestamp>(verifier, VT_TIME, 8) &&
            VerifyOffset(verifier, VT_TIMEZONE) &&
@@ -1609,7 +1627,8 @@ struct SourceFile FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *abs_path() const {
     return GetPointer<const ::flatbuffers::String *>(VT_ABS_PATH);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_PATH) &&
            verifier.VerifyString(path()) &&
@@ -1693,7 +1712,8 @@ struct CPURegister FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint64_t value() const {
     return GetField<uint64_t>(VT_VALUE, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_NAME) &&
            verifier.VerifyString(name()) &&
@@ -1807,7 +1827,8 @@ struct Frame FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *js_bundle_path() const {
     return GetPointer<const ::flatbuffers::String *>(VT_JS_BUNDLE_PATH);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<int8_t>(verifier, VT_TYPE, 1) &&
            VerifyOffset(verifier, VT_CLASS_NAME) &&
@@ -2008,7 +2029,8 @@ struct Thread FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *summary() const {
     return GetPointer<const ::flatbuffers::String *>(VT_SUMMARY);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_NAME) &&
            verifier.VerifyString(name()) &&
@@ -2129,7 +2151,8 @@ struct ThreadDetails FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::Thread>> *threads() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::Thread>> *>(VT_THREADS);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint16_t>(verifier, VT_COUNT, 2) &&
            VerifyOffset(verifier, VT_THREADS) &&
@@ -2204,7 +2227,8 @@ struct Error FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   bitdrift_public::fbs::issue_reporting::v1::ErrorRelation relation_to_next() const {
     return static_cast<bitdrift_public::fbs::issue_reporting::v1::ErrorRelation>(GetField<int8_t>(VT_RELATION_TO_NEXT, 1));
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_NAME) &&
            verifier.VerifyString(name()) &&
@@ -2295,7 +2319,8 @@ struct NSException FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::common::v1::Field>> *user_info() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::common::v1::Field>> *>(VT_USER_INFO);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_NAME) &&
            verifier.VerifyString(name()) &&
@@ -2378,7 +2403,8 @@ struct MachException FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint64_t subcode() const {
     return GetField<uint64_t>(VT_SUBCODE, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint32_t>(verifier, VT_TYPE, 4) &&
            VerifyField<uint64_t>(verifier, VT_CODE, 8) &&
@@ -2450,7 +2476,8 @@ struct PosixSignal FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint64_t fault_address() const {
     return GetField<uint64_t>(VT_FAULT_ADDRESS, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<int32_t>(verifier, VT_NUMBER, 4) &&
            VerifyField<int32_t>(verifier, VT_CODE, 4) &&
@@ -2542,7 +2569,8 @@ struct AppleTermination FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *watchdog_visibility() const {
     return GetPointer<const ::flatbuffers::String *>(VT_WATCHDOG_VISIBILITY);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_DOMAIN) &&
            verifier.VerifyString(domain()) &&
@@ -2668,7 +2696,8 @@ struct AppleCrashDetails FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
   const bitdrift_public::fbs::issue_reporting::v1::AppleTermination *termination() const {
     return GetPointer<const bitdrift_public::fbs::issue_reporting::v1::AppleTermination *>(VT_TERMINATION);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_NSEXCEPTION) &&
            verifier.VerifyTable(nsexception()) &&
@@ -2758,7 +2787,8 @@ struct CrashInfo FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const bitdrift_public::fbs::issue_reporting::v1::ThreadDetails *thread_details() const {
     return GetPointer<const bitdrift_public::fbs::issue_reporting::v1::ThreadDetails *>(VT_THREAD_DETAILS);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<int8_t>(verifier, VT_REPORTER_SCOPE, 1) &&
            VerifyField<int8_t>(verifier, VT_REPORTER, 1) &&
@@ -2850,7 +2880,8 @@ struct BinaryImage FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint64_t length() const {
     return GetField<uint64_t>(VT_LENGTH, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_ID) &&
            verifier.VerifyString(id()) &&
@@ -2934,7 +2965,8 @@ struct SDKInfo FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *version() const {
     return GetPointer<const ::flatbuffers::String *>(VT_VERSION);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_ID) &&
            verifier.VerifyString(id()) &&
@@ -3006,7 +3038,8 @@ struct FeatureFlag FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const bitdrift_public::fbs::common::v1::Timestamp *timestamp() const {
     return GetPointer<const bitdrift_public::fbs::common::v1::Timestamp *>(VT_TIMESTAMP);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_NAME) &&
            verifier.VerifyString(name()) &&
@@ -3079,7 +3112,8 @@ struct ProcessingResult FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint64_t grouping_key() const {
     return GetField<uint64_t>(VT_GROUPING_KEY, 0);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint64_t>(verifier, VT_GROUPING_KEY, 8) &&
            verifier.EndTable();
@@ -3128,7 +3162,8 @@ struct Report FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_FIELDS = 18,
     VT_FEATURE_FLAGS = 20,
     VT_PROCESSING_RESULT = 22,
-    VT_CRASH_INFO = 24
+    VT_CRASH_INFO = 24,
+    VT_CRASH_PROFILE_SOURCE = 26
   };
   const bitdrift_public::fbs::issue_reporting::v1::SDKInfo *sdk() const {
     return GetPointer<const bitdrift_public::fbs::issue_reporting::v1::SDKInfo *>(VT_SDK);
@@ -3163,7 +3198,11 @@ struct Report FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>> *crash_info() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>> *>(VT_CRASH_INFO);
   }
-  bool Verify(::flatbuffers::Verifier &verifier) const {
+  const ::flatbuffers::Vector<uint8_t> *crash_profile_source() const {
+    return GetPointer<const ::flatbuffers::Vector<uint8_t> *>(VT_CRASH_PROFILE_SOURCE);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_SDK) &&
            verifier.VerifyTable(sdk()) &&
@@ -3191,6 +3230,8 @@ struct Report FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyOffset(verifier, VT_CRASH_INFO) &&
            verifier.VerifyVector(crash_info()) &&
            verifier.VerifyVectorOfTables(crash_info()) &&
+           VerifyOffset(verifier, VT_CRASH_PROFILE_SOURCE) &&
+           verifier.VerifyVector(crash_profile_source()) &&
            verifier.EndTable();
   }
 };
@@ -3232,6 +3273,9 @@ struct ReportBuilder {
   void add_crash_info(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>>> crash_info) {
     fbb_.AddOffset(Report::VT_CRASH_INFO, crash_info);
   }
+  void add_crash_profile_source(::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> crash_profile_source) {
+    fbb_.AddOffset(Report::VT_CRASH_PROFILE_SOURCE, crash_profile_source);
+  }
   explicit ReportBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -3255,8 +3299,10 @@ inline ::flatbuffers::Offset<Report> CreateReport(
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::common::v1::Field>>> fields = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::FeatureFlag>>> feature_flags = 0,
     ::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::ProcessingResult> processing_result = 0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>>> crash_info = 0) {
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>>> crash_info = 0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> crash_profile_source = 0) {
   ReportBuilder builder_(_fbb);
+  builder_.add_crash_profile_source(crash_profile_source);
   builder_.add_crash_info(crash_info);
   builder_.add_processing_result(processing_result);
   builder_.add_feature_flags(feature_flags);
@@ -3283,12 +3329,14 @@ inline ::flatbuffers::Offset<Report> CreateReportDirect(
     const std::vector<::flatbuffers::Offset<bitdrift_public::fbs::common::v1::Field>> *fields = nullptr,
     const std::vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::FeatureFlag>> *feature_flags = nullptr,
     ::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::ProcessingResult> processing_result = 0,
-    const std::vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>> *crash_info = nullptr) {
+    const std::vector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>> *crash_info = nullptr,
+    const std::vector<uint8_t> *crash_profile_source = nullptr) {
   auto errors__ = errors ? _fbb.CreateVector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::Error>>(*errors) : 0;
   auto binary_images__ = binary_images ? _fbb.CreateVector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::BinaryImage>>(*binary_images) : 0;
   auto fields__ = fields ? _fbb.CreateVector<::flatbuffers::Offset<bitdrift_public::fbs::common::v1::Field>>(*fields) : 0;
   auto feature_flags__ = feature_flags ? _fbb.CreateVector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::FeatureFlag>>(*feature_flags) : 0;
   auto crash_info__ = crash_info ? _fbb.CreateVector<::flatbuffers::Offset<bitdrift_public::fbs::issue_reporting::v1::CrashInfo>>(*crash_info) : 0;
+  auto crash_profile_source__ = crash_profile_source ? _fbb.CreateVector<uint8_t>(*crash_profile_source) : 0;
   return bitdrift_public::fbs::issue_reporting::v1::CreateReport(
       _fbb,
       sdk,
@@ -3301,10 +3349,12 @@ inline ::flatbuffers::Offset<Report> CreateReportDirect(
       fields__,
       feature_flags__,
       processing_result,
-      crash_info__);
+      crash_info__,
+      crash_profile_source__);
 }
 
-inline bool VerifyCrashInfoDetails(::flatbuffers::Verifier &verifier, const void *obj, CrashInfoDetails type) {
+template <bool B>
+inline bool VerifyCrashInfoDetails(::flatbuffers::VerifierTemplate<B> &verifier, const void *obj, CrashInfoDetails type) {
   switch (type) {
     case CrashInfoDetails_NONE: {
       return true;
@@ -3317,7 +3367,8 @@ inline bool VerifyCrashInfoDetails(::flatbuffers::Verifier &verifier, const void
   }
 }
 
-inline bool VerifyCrashInfoDetailsVector(::flatbuffers::Verifier &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
+template <bool B>
+inline bool VerifyCrashInfoDetailsVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
@@ -3366,6 +3417,9 @@ inline const ::flatbuffers::TypeTable *PlatformTypeTable() {
     { ::flatbuffers::ET_CHAR, 0, 0 },
     { ::flatbuffers::ET_CHAR, 0, 0 },
     { ::flatbuffers::ET_CHAR, 0, 0 },
+    { ::flatbuffers::ET_CHAR, 0, 0 },
+    { ::flatbuffers::ET_CHAR, 0, 0 },
+    { ::flatbuffers::ET_CHAR, 0, 0 },
     { ::flatbuffers::ET_CHAR, 0, 0 }
   };
   static const ::flatbuffers::TypeFunction type_refs[] = {
@@ -3375,10 +3429,13 @@ inline const ::flatbuffers::TypeTable *PlatformTypeTable() {
     "Unknown",
     "Android",
     "iOS",
-    "macOS"
+    "macOS",
+    "tvOS",
+    "visionOS",
+    "watchOS"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_ENUM, 4, type_codes, type_refs, nullptr, nullptr, names
+    ::flatbuffers::ST_ENUM, 7, type_codes, type_refs, nullptr, nullptr, names
   };
   return &tt;
 }
@@ -4261,7 +4318,8 @@ inline const ::flatbuffers::TypeTable *ReportTypeTable() {
     { ::flatbuffers::ET_SEQUENCE, 1, 7 },
     { ::flatbuffers::ET_SEQUENCE, 1, 8 },
     { ::flatbuffers::ET_SEQUENCE, 0, 9 },
-    { ::flatbuffers::ET_SEQUENCE, 1, 10 }
+    { ::flatbuffers::ET_SEQUENCE, 1, 10 },
+    { ::flatbuffers::ET_UCHAR, 1, -1 }
   };
   static const ::flatbuffers::TypeFunction type_refs[] = {
     bitdrift_public::fbs::issue_reporting::v1::SDKInfoTypeTable,
@@ -4287,10 +4345,11 @@ inline const ::flatbuffers::TypeTable *ReportTypeTable() {
     "fields",
     "feature_flags",
     "processing_result",
-    "crash_info"
+    "crash_info",
+    "crash_profile_source"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_TABLE, 11, type_codes, type_refs, nullptr, nullptr, names
+    ::flatbuffers::ST_TABLE, 12, type_codes, type_refs, nullptr, nullptr, names
   };
   return &tt;
 }
@@ -4303,14 +4362,16 @@ inline const bitdrift_public::fbs::issue_reporting::v1::Report *GetSizePrefixedR
   return ::flatbuffers::GetSizePrefixedRoot<bitdrift_public::fbs::issue_reporting::v1::Report>(buf);
 }
 
+template <bool B = false>
 inline bool VerifyReportBuffer(
-    ::flatbuffers::Verifier &verifier) {
-  return verifier.VerifyBuffer<bitdrift_public::fbs::issue_reporting::v1::Report>(nullptr);
+    ::flatbuffers::VerifierTemplate<B> &verifier) {
+  return verifier.template VerifyBuffer<bitdrift_public::fbs::issue_reporting::v1::Report>(nullptr);
 }
 
+template <bool B = false>
 inline bool VerifySizePrefixedReportBuffer(
-    ::flatbuffers::Verifier &verifier) {
-  return verifier.VerifySizePrefixedBuffer<bitdrift_public::fbs::issue_reporting::v1::Report>(nullptr);
+    ::flatbuffers::VerifierTemplate<B> &verifier) {
+  return verifier.template VerifySizePrefixedBuffer<bitdrift_public::fbs::issue_reporting::v1::Report>(nullptr);
 }
 
 inline void FinishReportBuffer(

@@ -9,10 +9,10 @@ version      = "1.0.0"
 doctest = false
 
 [features]
-aws-lc-rs            = ["hyper-rustls/aws-lc-rs", "hyper-rustls-default"]
+aws-lc-rs            = ["bd-tls/aws-lc-rs", "hyper-rustls-default"]
 default              = ["aws-lc-rs"]
 hyper-rustls-default = ["hyper-rustls/native-tokio", "hyper-rustls/http1", "hyper-rustls/http2", "hyper-rustls/tls12"]
-ring                 = ["hyper-rustls/ring", "hyper-rustls-default"]
+ring                 = ["bd-tls/ring", "hyper-rustls-default"]
 websocket            = ["dep:futures-util", "dep:tokio-tungstenite"]
 
 [dependencies]
@@ -22,6 +22,7 @@ bd-api                      = { path = "../bd-api" }
 bd-client-common            = { path = "../bd-client-common" }
 bd-error-reporter           = { path = "../bd-error-reporter" }
 bd-shutdown                 = { path = "../bd-shutdown" }
+bd-tls.path                 = "../bd-tls"
 bd-workspace-hack.workspace = true
 bytes.workspace             = true
 futures-util                = { workspace = true, features = ["sink"], optional = true }

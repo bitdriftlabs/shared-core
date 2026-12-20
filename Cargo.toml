@@ -62,6 +62,7 @@ members = [
   "bd-test-helpers",
   "bd-test-helpers-core",
   "bd-time",
+  "bd-tls",
   "bd-workflows",
   "bd-workflow-bench",
   "bd-workspace-hack",
@@ -97,19 +98,18 @@ bincode = { version = "=2.0.1", features = ["serde"] }
 bindgen         = "0.73.2"
 bytes           = "1.12.2"
 cbindgen        = "0.29.4"
-cc              = "1.12.0"
+cc              = "1.15.0"
 clap            = { version = "4.6.10", features = ["derive", "env"] }
 cmake           = "0.1.58"
 color-backtrace = "0.7.4"
 concat-string   = "1.0.1"
 crc32fast       = "1.5.6"
-ctor            = "1.0.14"
+ctor            = "1.0.15"
 dashmap         = "6.2.1"
 
-# Pinned due to https://github.com/google/flatbuffers/issues/8876
-flatbuffers = { version = "=25.9.23", features = ["serialize"] }
+flatbuffers = { version = "26.12.11", features = ["serialize"] }
 
-ahash                 = { version = "0.8.15", features = ["serde"] }
+ahash                 = { version = "0.8.17", features = ["serde"] }
 flatc-rust            = "0.2.0"
 flate2                = { version = "1.1.11", default-features = false }
 fs2                   = "0.4.3"
@@ -120,25 +120,26 @@ h2                    = "0.4.21"
 http                  = "1.6.0"
 http-body             = "1.1.0"
 http-body-util        = "0.1.5"
-httpdate              = "1.0.3"
-hyper                 = "1.13.0"
-hyper-rustls          = { version = "0.27.10", default-features = false }
-hyper-util            = { version = "0.1.21", features = ["client", "client-legacy"] }
+httpdate              = "1.0.4"
+hyper                 = "1.13.1"
+hyper-rustls          = { version = "0.27.11", default-features = false }
+hyper-util            = { version = "0.1.22", features = ["client", "client-legacy"] }
 insta                 = "1.49.0"
 intrusive-collections = "0.10.3"
 itertools             = "0.15.0"
-jemalloc_pprof        = { version = "0.9.0", features = ["symbolize"] }
-jni                   = "0.22.4"
-libc                  = "0.2.191"
-libfuzzer-sys         = "0.4.13"
-log                   = "0.4.35"
-matches               = "0.1.10"
-memmap2               = "0.9.12"
-mockall               = "0.15.0"
-nom                   = "8.0.0"
-nom-language          = "0.1.0"
-notify                = "9.0.0"
-opentelemetry         = "0.33.1"
+# Upgrade this together with the tikv-jemalloc crates: Cargo can link only one native jemalloc.
+jemalloc_pprof = { version = "0.10.0", features = ["symbolize"] }
+jni            = "0.22.5"
+libc           = "0.2.191"
+libfuzzer-sys  = "0.4.13"
+log            = "0.4.35"
+matches        = "0.1.10"
+memmap2        = "0.9.12"
+mockall        = "0.15.0"
+nom            = "8.0.0"
+nom-language   = "0.1.0"
+notify         = "9.0.0"
+opentelemetry  = "0.33.1"
 
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
   "trace",
@@ -159,12 +160,12 @@ parking_lot        = "0.13.0"
 pretty_assertions  = "1.4.1"
 prometheus         = "0.14.0"
 proptest           = "1.12.0"
-rmcp               = { version = "3.12.0", features = ["transport-io"] }
+rmcp               = { version = "3.16.0", features = ["transport-io"] }
 thread_local       = "1.1.10"
-tracing            = "0.1.44"
+tracing            = "0.1.45"
 tracing-log        = "0.2.0"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-walkdir            = "2.5.1"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+walkdir            = "3.1.1"
 
 protobuf = { git = "https://github.com/bitdriftlabs/rust-protobuf.git", branch = "patch-stack", features = [
   "bytes",
@@ -173,7 +174,7 @@ protobuf = { git = "https://github.com/bitdriftlabs/rust-protobuf.git", branch =
 protobuf-codegen = { git = "https://github.com/bitdriftlabs/rust-protobuf.git", branch = "patch-stack" }
 protobuf-json-mapping = { git = "https://github.com/bitdriftlabs/rust-protobuf.git", branch = "patch-stack" }
 
-rand         = "0.10.4"
+rand         = "0.10.5"
 regex        = "1.13.2"
 regex-lite   = "0.1.9"
 regex-syntax = "0.8.12"
@@ -181,8 +182,9 @@ reqwest      = { version = "0.13.5", features = ["deflate", "json"] }
 ripsaw       = { git = "https://github.com/bitdriftlabs/ripsaw.git" }
 rstest       = "0.29.1"
 rstest_reuse = "0.7.2"
-serde        = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json   = "1.0.154"
+rustls       = { version = "0.23.49", default-features = false, features = ["std"] }
+serde        = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json   = "1.0.157"
 serde_yaml   = "0.9.34"
 sha2         = "0.11.3"
 
@@ -196,10 +198,10 @@ tarpc                 = { version = "0.38.0", features = ["tokio1", "serde-trans
 tempfile              = "3.27.0"
 termcolor             = "1.4.1"
 thiserror             = "2.0.21"
-tikv-jemalloc-ctl     = "0.7.0"
-tikv-jemallocator     = "0.7.0"
+tikv-jemalloc-ctl     = "0.8.0"
+tikv-jemallocator     = "0.8.0"
 time                  = { version = "0.3.55", features = ["serde-well-known", "macros", "parsing"] }
-tokio                 = { version = "1.54.1", features = ["full", "test-util"] }
+tokio                 = { version = "1.54.2", features = ["full", "test-util"] }
 tokio-rustls          = { version = "0.26.6", default-features = false }
 tokio-stream          = "0.1.19"
 tokio-test            = "0.4.6"

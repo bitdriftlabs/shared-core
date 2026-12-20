@@ -29,6 +29,7 @@ bd-runtime-config           = { path = "../bd-runtime-config", optional = true }
 bd-session-replay           = { path = "../bd-session-replay" }
 bd-stats-common.path        = "../bd-stats-common"
 bd-time.path                = "../bd-time"
+bd-tls.path                 = "../bd-tls"
 bd-workspace-hack.workspace = true
 flate2                      = { workspace = true, default-features = false, features = ["zlib"] }
 futures.workspace           = true
@@ -42,6 +43,7 @@ ordered-float               = { version = "5.5.1" }
 parking_lot.workspace       = true
 prometheus.workspace        = true
 protobuf.workspace          = true
+rustls.workspace            = true
 serde.workspace             = true
 tempfile.workspace          = true
 time.workspace              = true
@@ -52,8 +54,8 @@ tower.workspace             = true
 tracing.workspace           = true
 
 [features]
-aws-lc-rs            = ["tokio-rustls/aws-lc-rs", "tokio-rustls-default"]
+aws-lc-rs            = ["bd-tls/aws-lc-rs", "tokio-rustls-default"]
 default              = ["runtime", "aws-lc-rs"]
-ring                 = ["tokio-rustls/ring", "tokio-rustls-default"]
+ring                 = ["bd-tls/ring", "tokio-rustls-default"]
 runtime              = ["bd-runtime-config", "mockall"]
 tokio-rustls-default = ["tokio-rustls/tls12"]
