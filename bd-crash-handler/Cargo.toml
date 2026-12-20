@@ -31,20 +31,21 @@ flatbuffers.workspace       = true
 itertools.workspace         = true
 log.workspace               = true
 memmap2.workspace           = true
-mockall.workspace           = true
 notify.workspace            = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 uuid.workspace              = true
 
 [dev-dependencies]
 assert_matches.workspace  = true
-bd-artifact-upload        = { path = "../bd-artifact-upload", features = ["test-support"] }
+bd-artifact-upload        = { path = "../bd-artifact-upload", features = ["mock", "test-support"] }
 bd-proto-util.path        = "../bd-proto-util"
 bd-test-helpers           = { path = "../bd-test-helpers", default-features = false }
 bd-test-helpers-core.path = "../bd-test-helpers-core"
 ctor.workspace            = true
 futures-util.workspace    = true
+mockall.workspace         = true
 parking_lot.workspace     = true
 tempfile.workspace        = true
+tokio                     = { workspace = true, features = ["test-util"] }

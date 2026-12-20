@@ -16,7 +16,7 @@ opentelemetry.workspace         = true
 opentelemetry_sdk.workspace     = true
 parking_lot.workspace           = true
 time.workspace                  = true
-tokio.workspace                 = true
+tokio                           = { workspace = true, features = ["rt"] }
 tracing.workspace               = true
 tracing-log.workspace           = true
 tracing-opentelemetry.workspace = true
@@ -24,3 +24,4 @@ tracing-subscriber.workspace    = true
 
 [dev-dependencies]
 bd-time = { path = "../bd-time" }
+tokio   = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

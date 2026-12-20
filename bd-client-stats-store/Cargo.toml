@@ -19,9 +19,10 @@ log.workspace               = true
 parking_lot.workspace       = true
 sketches-rust.workspace     = true
 thiserror.workspace         = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 bd-test-helpers.path      = "../bd-test-helpers"
 bd-test-helpers-core.path = "../bd-test-helpers-core"
 ctor.workspace            = true
+tokio                     = { workspace = true, features = ["time"] }

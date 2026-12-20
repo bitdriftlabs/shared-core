@@ -17,8 +17,9 @@ bd-stats-common.path        = "../bd-stats-common"
 bd-workspace-hack.workspace = true
 log.workspace               = true
 thiserror.workspace         = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 ctor.workspace       = true
+tokio                = { workspace = true, features = ["macros", "rt", "time"] }
 tokio-test.workspace = true

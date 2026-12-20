@@ -17,5 +17,5 @@ bd-stats-common             = { path = "../bd-stats-common" }
 bd-workspace-hack.workspace = true
 log.workspace               = true
 parking_lot.workspace       = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["rt"] }
 uuid.workspace              = true

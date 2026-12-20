@@ -15,12 +15,13 @@ bd-proto.path               = "../bd-proto"
 bd-stats-common.path        = "../bd-stats-common"
 bd-workspace-hack.workspace = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
 criterion             = "0.8.2"
 parking_lot.workspace = true
 proptest.workspace    = true
+tokio                 = { workspace = true, features = ["rt", "test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = { version = "0.20.1", features = ["act"] }

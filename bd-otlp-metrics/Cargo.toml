@@ -27,7 +27,10 @@ serde.workspace             = true
 snap.workspace              = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["time"] }
 
 [build-dependencies]
 protobuf-codegen.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

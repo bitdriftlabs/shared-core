@@ -202,7 +202,7 @@ thiserror             = "2.0.21"
 tikv-jemalloc-ctl     = "0.8.0"
 tikv-jemallocator     = "0.8.0"
 time                  = { version = "0.3.55", features = ["serde-well-known", "macros", "parsing"] }
-tokio                 = { version = "1.54.2", features = ["full", "test-util"] }
+tokio                 = "1.54.2"
 tokio-rustls          = { version = "0.26.6", default-features = false }
 tokio-stream          = "0.1.19"
 tokio-test            = "0.4.6"

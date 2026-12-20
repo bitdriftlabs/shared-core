@@ -18,7 +18,6 @@ log.workspace               = true
 parking_lot.workspace       = true
 protobuf.workspace          = true
 time.workspace              = true
-tokio.workspace             = true
 
 [dev-dependencies]
 bd-test-helpers             = { path = "../bd-test-helpers", default-features = false }

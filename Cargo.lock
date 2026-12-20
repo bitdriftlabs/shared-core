@@ -881,7 +881,6 @@ dependencies = [
  "bd-log-primitives",
  "bd-proto",
  "bd-workspace-hack",
- "tokio",
 ]
 
 [[package]]
@@ -901,7 +900,6 @@ dependencies = [
  "pretty_assertions",
  "protobuf 4.0.0-alpha.0",
  "time",
- "tokio",
 ]
 
 [[package]]
@@ -967,7 +965,6 @@ dependencies = [
  "regex-lite",
  "tempfile",
  "time",
- "tokio",
 ]
 
 [[package]]
@@ -1740,6 +1737,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-channel",
+ "futures-core",
  "futures-executor",
  "futures-io",
  "futures-sink",
@@ -6369,7 +6367,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot 0.12.5",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

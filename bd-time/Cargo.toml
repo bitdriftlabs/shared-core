@@ -8,6 +8,9 @@ version = "1.0.0"
 [lib]
 doctest = false
 
+[features]
+test-support = ["tokio/test-util"]
+
 [dependencies]
 async-trait.workspace       = true
 bd-workspace-hack.workspace = true
@@ -15,4 +18,7 @@ parking_lot.workspace       = true
 protobuf.workspace          = true
 rand.workspace              = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

@@ -14,4 +14,4 @@ bd-log.path                 = "../bd-log"
 bd-panic.path               = "../bd-panic"
 bd-runtime-config.path      = "../bd-runtime-config"
 bd-workspace-hack.workspace = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["sync"] }

@@ -41,7 +41,7 @@ serde.workspace             = true
 sha2.workspace              = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 uuid.workspace              = true
 
 [features]
@@ -54,12 +54,13 @@ assert_matches.workspace    = true
 bd-log                      = { path = "../bd-log" }
 bd-test-helpers             = { path = "../bd-test-helpers", default-features = false }
 bd-test-helpers-core.path   = "../bd-test-helpers-core"
-bd-time                     = { path = "../bd-time" }
+bd-time                     = { path = "../bd-time", features = ["test-support"] }
 ctor.workspace              = true
 futures-util.workspace      = true
 pretty_assertions.workspace = true
 serde_json                  = { workspace = true, features = ["float_roundtrip"] }
 tempfile.workspace          = true
+tokio                       = { workspace = true, features = ["test-util"] }
 tokio-test.workspace        = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -34,15 +34,18 @@ parking_lot.workspace       = true
 protobuf.workspace          = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 tracing.workspace           = true
 uuid.workspace              = true
 
 [dev-dependencies]
 assert_matches.workspace  = true
+bd-client-common          = { path = "../bd-client-common", features = ["test-support"] }
 bd-stats-common.path      = "../bd-stats-common"
 bd-test-helpers           = { path = "../bd-test-helpers", default-features = false }
 bd-test-helpers-core.path = "../bd-test-helpers-core"
+bd-time                   = { path = "../bd-time", features = ["test-support"] }
 ctor.workspace            = true
 mockall.workspace         = true
 tempfile.workspace        = true
+tokio                     = { workspace = true, features = ["test-util"] }

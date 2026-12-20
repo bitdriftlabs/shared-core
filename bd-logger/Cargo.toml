@@ -63,21 +63,24 @@ protobuf.workspace           = true
 sha2.workspace               = true
 thiserror.workspace          = true
 time.workspace               = true
-tokio.workspace              = true
+tokio                        = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 tower.workspace              = true
 tracing.workspace            = true
 uuid.workspace               = true
 
 [dev-dependencies]
 assert_matches.workspace    = true
+bd-artifact-upload          = { path = "../bd-artifact-upload", features = ["mock"] }
 bd-grpc-codec.path          = "../bd-grpc-codec"
 bd-hyper-network            = { path = "../bd-hyper-network" }
 bd-noop-network             = { path = "../bd-noop-network" }
 bd-test-helpers             = { path = "../bd-test-helpers", default-features = false }
 bd-test-helpers-core.path   = "../bd-test-helpers-core"
+bd-time                     = { path = "../bd-time", features = ["test-support"] }
 bd-workflows                = { path = "../bd-workflows", features = ["test"] }
 ctor.workspace              = true
 pretty_assertions.workspace = true
 tempfile.workspace          = true
+tokio                       = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 tokio-test.workspace        = true
 uuid.workspace              = true

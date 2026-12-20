@@ -21,7 +21,7 @@ prometheus.workspace        = true
 regex.workspace             = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 bd-log.path       = "../bd-log"

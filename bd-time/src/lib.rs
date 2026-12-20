@@ -24,7 +24,9 @@ use parking_lot::Mutex;
 use protobuf::MessageField;
 use protobuf::well_known_types::timestamp::Timestamp;
 use rand::{RngExt, rng};
-use std::future::{Future, IntoFuture};
+#[cfg(any(test, feature = "test-support"))]
+use std::future::Future;
+use std::future::IntoFuture;
 use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -199,6 +201,7 @@ impl TimestampExt for Timestamp {
 //
 
 pub trait TimeDurationExt {
+  #[cfg(any(test, feature = "test-support"))]
   fn advance(self) -> impl Future<Output = ()>;
   fn sleep(self) -> Sleep;
   fn interval(self, behavior: MissedTickBehavior) -> Interval;
@@ -211,6 +214,7 @@ pub trait TimeDurationExt {
 }
 
 impl TimeDurationExt for time::Duration {
+  #[cfg(any(test, feature = "test-support"))]
   fn advance(self) -> impl Future<Output = ()> {
     tokio::time::advance(self.unsigned_abs())
   }
