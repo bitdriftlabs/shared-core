@@ -11,10 +11,8 @@ doctest = false
 [dependencies]
 anyhow.workspace                = true
 bd-workspace-hack.workspace     = true
-http.workspace                  = true
 log.workspace                   = true
 opentelemetry.workspace         = true
-opentelemetry-otlp.workspace    = true
 opentelemetry_sdk.workspace     = true
 parking_lot.workspace           = true
 time.workspace                  = true

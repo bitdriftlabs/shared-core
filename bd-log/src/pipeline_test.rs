@@ -6,12 +6,21 @@
 
 use crate::conditional_export::ExportControl;
 use crate::test::TestExporter;
-use crate::{LogConfig, OtelCollectorConfig, RegistryLayer, ReloadableLayerStack, otel};
+use crate::{LogConfig, OtelLayer, OtelSink, RegistryLayer, ReloadableLayerStack, otel};
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, SimpleSpanProcessor, SpanData};
 use std::future::Future;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, Registry};
+
+#[derive(Debug)]
+struct DummyOtelSink;
+
+impl OtelSink for DummyOtelSink {
+  fn build_layer(&self) -> anyhow::Result<OtelLayer> {
+    unreachable!("pipeline test builds its own in-memory OTEL layer")
+  }
+}
 
 fn layers(config: &LogConfig, otel_layer: Option<RegistryLayer>) -> Vec<RegistryLayer> {
   let mut layers = vec![crate::build_output_layer(config)];
@@ -24,13 +33,7 @@ fn layers(config: &LogConfig, otel_layer: Option<RegistryLayer>) -> Vec<Registry
 
 pub fn two_stage_otel(future: impl Future<Output = ()>) -> Vec<SpanData> {
   let initial = LogConfig::default();
-  let configured = LogConfig {
-    otel: Some(OtelCollectorConfig::new(
-      "bd-log-pipeline-test",
-      "http://127.0.0.1:4317",
-    )),
-    ..LogConfig::default()
-  };
+  let configured = LogConfig::default().with_otel(DummyOtelSink);
   let (layer_stack, layers_handle) = ReloadableLayerStack::new(layers(&initial, None));
   let (filter, filter_handle) =
     tracing_subscriber::reload::Layer::new(EnvFilter::new(otel::global_filter_rules(
