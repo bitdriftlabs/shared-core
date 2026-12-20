@@ -49,6 +49,7 @@ LOCKED_APACHE_PACKAGES = {
     'bd-grpc',
     'bd-grpc-codec',
     'bd-log',
+    'bd-log-otlp',
     'bd-log-util',
     'bd-panic',
     'bd-pgv',

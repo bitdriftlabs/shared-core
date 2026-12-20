@@ -79,8 +79,9 @@ pub use otel::{
   LogConfig,
   LogOutput,
   OTEL_TARGET,
-  OtelCollectorConfig,
-  OtelCollectorProtocol,
+  OtelLayer,
+  OtelLayerOptions,
+  OtelSink,
   TRACEPARENT_HEADER,
   TRACESTATE_HEADER,
   TraceContextHeaders,
@@ -688,8 +689,8 @@ fn build_registry_layers(
     layers.push(build_direct_otel_debug_layer(config));
   }
   let otel_provider = match config.otel.as_ref() {
-    Some(otel_config) => {
-      let (layer, provider) = otel::build_otel_layer(otel_config)?;
+    Some(otel_sink) => {
+      let OtelLayer { layer, provider } = otel_sink.build_layer()?;
       layers.push(layer);
       Some(provider)
     },
@@ -722,7 +723,7 @@ fn build_output_layer(config: &LogConfig) -> RegistryLayer {
   let exclude_direct_otel = config
     .otel
     .as_ref()
-    .is_some_and(|otel| !otel.mirror_to_output);
+    .is_some_and(|otel| !otel.mirror_to_output());
   let layer = build_console_fmt_layer(config);
 
   if exclude_direct_otel {

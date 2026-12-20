@@ -1,0 +1,21 @@
+[package]
+edition = "2024"
+license = "Apache-2.0"
+name    = "bd-log-otlp"
+publish = false
+version = "1.0.0"
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace             = true
+bd-log.path                  = "../bd-log"
+bd-workspace-hack.workspace  = true
+http.workspace               = true
+opentelemetry.workspace      = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace  = true
+
+[dev-dependencies]
+tokio.workspace = true

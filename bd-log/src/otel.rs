@@ -12,29 +12,17 @@ use crate::conditional_export::{CaptureGroup, ExportControl};
 pub use crate::conditional_export::{TraceCaptureLimits, dropped_capture_count};
 use crate::{DEFAULT_FILTER_RULES, RegistryLayer};
 use anyhow::anyhow;
-use http::{HeaderMap, HeaderName, HeaderValue};
-use opentelemetry::KeyValue;
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
 use opentelemetry::trace::{SpanContext, TraceContextExt, TracerProvider as _};
-use opentelemetry_otlp::tonic_types::metadata::MetadataMap;
-use opentelemetry_otlp::{
-  Protocol,
-  SpanExporter,
-  WithExportConfig,
-  WithHttpConfig,
-  WithTonicConfig,
-};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::runtime::{Tokio, TokioCurrentThread};
 use opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor;
-use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
-use std::collections::{BTreeMap, HashMap};
-use std::fmt::Display;
+use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, SpanExporter};
+use std::fmt::{self, Display};
 use std::future::Future;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::runtime::{Handle, RuntimeFlavor};
 #[doc(hidden)]
 pub use tracing as __tracing;
@@ -193,6 +181,48 @@ pub enum LogOutput {
 }
 
 //
+// OtelLayer
+//
+
+/// A direct-to-OTEL tracing layer paired with its owning SDK tracer provider.
+///
+/// Construct via [`build_batch_otel_layer`] inside an [`OtelSink`] implementation so `bd-log`
+/// retains ownership of target routing, reload safety, and conditional export control.
+pub struct OtelLayer {
+  pub(crate) layer: RegistryLayer,
+  pub(crate) provider: SdkTracerProvider,
+}
+
+//
+// OtelLayerOptions
+//
+
+/// SDK tracer provider configuration passed to [`build_batch_otel_layer`].
+#[derive(Clone, Debug)]
+pub struct OtelLayerOptions {
+  pub tracer_name: String,
+  pub resource: Resource,
+  pub max_attributes_per_span: u32,
+  pub max_events_per_span: u32,
+}
+
+//
+// OtelSink
+//
+
+/// Pluggable OpenTelemetry collector sink installed by [`crate::SwapLogger`].
+///
+/// Concrete exporter transports (such as OTLP gRPC/HTTP in `bd-log-otlp`) implement this trait
+/// outside `bd-log` so library crates using the tracing facade do not pull in exporter transports.
+pub trait OtelSink: Send + Sync + fmt::Debug {
+  fn mirror_to_output(&self) -> bool {
+    false
+  }
+
+  fn build_layer(&self) -> anyhow::Result<OtelLayer>;
+}
+
+//
 // LogConfig
 //
 
@@ -201,7 +231,15 @@ pub struct LogConfig {
   pub log_filter: String,
   pub output: LogOutput,
   pub ansi: bool,
-  pub otel: Option<OtelCollectorConfig>,
+  pub otel: Option<Arc<dyn OtelSink>>,
+}
+
+impl LogConfig {
+  #[must_use]
+  pub fn with_otel(mut self, sink: impl OtelSink + 'static) -> Self {
+    self.otel = Some(Arc::new(sink));
+    self
+  }
 }
 
 impl Default for LogConfig {
@@ -211,63 +249,6 @@ impl Default for LogConfig {
       output: LogOutput::Stderr,
       ansi: std::env::var("BD_LOG_ANSI").is_ok(),
       otel: None,
-    }
-  }
-}
-
-//
-// OtelCollectorProtocol
-//
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum OtelCollectorProtocol {
-  #[default]
-  Grpc,
-  HttpBinary,
-}
-
-impl OtelCollectorProtocol {
-  fn export_protocol(self) -> Protocol {
-    match self {
-      Self::Grpc => Protocol::Grpc,
-      Self::HttpBinary => Protocol::HttpBinary,
-    }
-  }
-}
-
-//
-// OtelCollectorConfig
-//
-
-#[derive(Clone, Debug)]
-pub struct OtelCollectorConfig {
-  pub endpoint: String,
-  pub protocol: OtelCollectorProtocol,
-  pub service_name: String,
-  pub tracer_name: String,
-  pub headers: BTreeMap<String, String>,
-  pub resource_attributes: BTreeMap<String, String>,
-  pub timeout: Duration,
-  pub mirror_to_output: bool,
-  pub max_attributes_per_span: u32,
-  pub max_events_per_span: u32,
-}
-
-impl OtelCollectorConfig {
-  pub fn new(service_name: impl Into<String>, endpoint: impl Into<String>) -> Self {
-    let service_name = service_name.into();
-
-    Self {
-      endpoint: endpoint.into(),
-      protocol: OtelCollectorProtocol::Grpc,
-      tracer_name: service_name.clone(),
-      service_name,
-      headers: BTreeMap::new(),
-      resource_attributes: BTreeMap::new(),
-      timeout: Duration::from_secs(3),
-      mirror_to_output: false,
-      max_attributes_per_span: 16,
-      max_events_per_span: 64,
     }
   }
 }
@@ -305,19 +286,23 @@ pub(crate) fn global_filter_rules(base_rules: &str, enable_direct_otel: bool) ->
   }
 }
 
-pub(crate) fn build_otel_layer(
-  config: &OtelCollectorConfig,
-) -> anyhow::Result<(RegistryLayer, SdkTracerProvider)> {
-  let exporter = build_span_exporter(config)?;
+/// Build a direct-to-OTEL [`OtelLayer`] backed by an async Tokio batch span processor.
+pub fn build_batch_otel_layer<E>(
+  exporter: E,
+  options: OtelLayerOptions,
+) -> anyhow::Result<OtelLayer>
+where
+  E: SpanExporter + 'static,
+{
   let runtime_flavor = active_tokio_runtime_flavor()?;
   let control = ExportControl::default();
   let provider_builder = SdkTracerProvider::builder()
-    // OTLP exporters run async reqwest/tonic work and need a Tokio-backed processor instead of
+    // Async OTLP exporters run Tokio work and need a Tokio-backed processor instead of
     // the SDK's default dedicated thread, which has no reactor.
     .with_sampler(Sampler::AlwaysOn)
-    .with_max_attributes_per_span(config.max_attributes_per_span)
-    .with_max_events_per_span(config.max_events_per_span)
-    .with_resource(build_resource(config));
+    .with_max_attributes_per_span(options.max_attributes_per_span)
+    .with_max_events_per_span(options.max_events_per_span)
+    .with_resource(options.resource);
   let provider = match runtime_flavor {
     RuntimeFlavor::CurrentThread => {
       // The upstream async batch processor blocks during shutdown. On a current-thread runtime it
@@ -339,11 +324,11 @@ pub(crate) fn build_otel_layer(
       ));
     },
   };
-  let tracer = ExportControl::tracer(provider.tracer(config.tracer_name.clone()));
+  let tracer = ExportControl::tracer(provider.tracer(options.tracer_name));
 
   let layer = build_direct_otel_layer(tracer, control);
 
-  Ok((layer, provider))
+  Ok(OtelLayer { layer, provider })
 }
 
 fn active_tokio_runtime_flavor() -> anyhow::Result<RuntimeFlavor> {
@@ -367,66 +352,6 @@ where
       .with_target(false),
     control,
   )
-}
-
-fn build_span_exporter(config: &OtelCollectorConfig) -> anyhow::Result<SpanExporter> {
-  match config.protocol {
-    OtelCollectorProtocol::Grpc => {
-      let mut builder = SpanExporter::builder()
-        .with_tonic()
-        .with_endpoint(config.endpoint.clone())
-        .with_timeout(config.timeout);
-
-      if !config.headers.is_empty() {
-        builder = builder.with_metadata(build_tonic_metadata(&config.headers)?);
-      }
-
-      builder.build().map_err(Into::into)
-    },
-    OtelCollectorProtocol::HttpBinary => SpanExporter::builder()
-      .with_http()
-      .with_protocol(config.protocol.export_protocol())
-      .with_endpoint(config.endpoint.clone())
-      .with_timeout(config.timeout)
-      .with_headers(
-        config
-          .headers
-          .clone()
-          .into_iter()
-          .collect::<HashMap<_, _>>(),
-      )
-      .build()
-      .map_err(Into::into),
-  }
-}
-
-fn build_resource(config: &OtelCollectorConfig) -> Resource {
-  let mut attributes = Vec::with_capacity(config.resource_attributes.len() + 1);
-  attributes.push(KeyValue::new("service.name", config.service_name.clone()));
-  attributes.extend(
-    config
-      .resource_attributes
-      .iter()
-      .map(|(key, value)| KeyValue::new(key.clone(), value.clone())),
-  );
-
-  Resource::builder_empty()
-    .with_attributes(attributes)
-    .build()
-}
-
-fn build_tonic_metadata(headers: &BTreeMap<String, String>) -> anyhow::Result<MetadataMap> {
-  let mut header_map = HeaderMap::with_capacity(headers.len());
-
-  for (key, value) in headers {
-    let header_name = HeaderName::from_bytes(key.as_bytes())
-      .map_err(|error| anyhow!("invalid OTEL header name {key}: {error}"))?;
-    let header_value = HeaderValue::from_str(value)
-      .map_err(|error| anyhow!("invalid OTEL header value for {key}: {error}"))?;
-    header_map.insert(header_name, header_value);
-  }
-
-  Ok(MetadataMap::from_headers(header_map))
 }
 
 //

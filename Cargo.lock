@@ -911,10 +911,8 @@ dependencies = [
  "anyhow",
  "bd-time",
  "bd-workspace-hack",
- "http",
  "log",
  "opentelemetry 0.33.1",
- "opentelemetry-otlp",
  "opentelemetry_sdk",
  "parking_lot 0.13.0",
  "time",
@@ -980,6 +978,20 @@ dependencies = [
  "bd-log-primitives",
  "bd-workspace-hack",
  "time",
+]
+
+[[package]]
+name = "bd-log-otlp"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "bd-log",
+ "bd-workspace-hack",
+ "http",
+ "opentelemetry 0.33.1",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "tokio",
 ]
 
 [[package]]
