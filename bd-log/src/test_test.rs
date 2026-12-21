@@ -451,6 +451,7 @@ fn foreign_capture_cannot_finish_during_deferred_span_delivery() {
       tracer: provider.tracer("gated-capture"),
       provider,
       control,
+      default_off_roots: false,
       exporter,
       state: Mutex::default(),
     })),

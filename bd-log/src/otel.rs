@@ -8,9 +8,11 @@
 #[path = "./otel_test.rs"]
 mod tests;
 
+pub use crate::conditional_export::TraceCaptureLimits;
 use crate::conditional_export::{CaptureGroup, ExportControl};
-pub use crate::conditional_export::{TraceCaptureLimits, dropped_capture_count};
-use crate::{DEFAULT_FILTER_RULES, RegistryLayer};
+use crate::otel_reload::{Exporters, RoutingTracer};
+use crate::server_capture::UnparentedSpan;
+use crate::{DEFAULT_FILTER_RULES, OtelSpanState, RegistryLayer};
 use anyhow::anyhow;
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
 use opentelemetry::trace::{SpanContext, TraceContextExt, TracerProvider as _};
@@ -18,7 +20,7 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::runtime::{Tokio, TokioCurrentThread};
 use opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor;
-use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, SpanExporter};
+use opentelemetry_sdk::trace::{Sampler, SdkTracer, SdkTracerProvider, SpanExporter};
 use std::fmt::{self, Display};
 use std::future::Future;
 use std::ops::Deref;
@@ -27,7 +29,10 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 #[doc(hidden)]
 pub use tracing as __tracing;
 use tracing::Instrument as _;
+use tracing::span::Id;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing_subscriber::Registry;
+use tracing_subscriber::registry::LookupSpan as _;
 
 pub const OTEL_TARGET: &str = "bd_log::otel";
 pub const TRACEPARENT_HEADER: &str = "traceparent";
@@ -164,6 +169,26 @@ pub fn set_remote_parent(span: &tracing::Span, headers: &TraceContextHeaders) ->
     return false;
   };
 
+  let recording = span.with_subscriber(|(id, dispatch)| {
+    dispatch.downcast_ref::<Exporters>().is_none()
+      || dispatch
+        .downcast_ref::<Registry>()
+        .and_then(|registry| registry.span(id))
+        .is_some_and(|span| {
+          span
+            .extensions()
+            .get::<OtelSpanState>()
+            .is_some_and(|state| {
+              state
+                .managed
+                .as_ref()
+                .is_none_or(|managed| managed.recording)
+            })
+        })
+  });
+  if recording != Some(true) {
+    return false;
+  }
   span
     .set_parent(opentelemetry::Context::new().with_remote_span_context(span_context))
     .is_ok()
@@ -189,8 +214,10 @@ pub enum LogOutput {
 /// Construct via [`build_batch_otel_layer`] inside an [`OtelSink`] implementation so `bd-log`
 /// retains ownership of target routing, reload safety, and conditional export control.
 pub struct OtelLayer {
-  pub(crate) layer: RegistryLayer,
+  pub(crate) tracer: SdkTracer,
+  pub(crate) runtime: Option<Handle>,
   pub(crate) provider: SdkTracerProvider,
+  pub(crate) control: ExportControl,
 }
 
 //
@@ -232,6 +259,7 @@ pub struct LogConfig {
   pub output: LogOutput,
   pub ansi: bool,
   pub otel: Option<Arc<dyn OtelSink>>,
+  pub server_policy: Option<Arc<dyn crate::server_capture::Policy>>,
 }
 
 impl LogConfig {
@@ -249,6 +277,7 @@ impl Default for LogConfig {
       output: LogOutput::Stderr,
       ansi: std::env::var("BD_LOG_ANSI").is_ok(),
       otel: None,
+      server_policy: None,
     }
   }
 }
@@ -261,8 +290,7 @@ pub(crate) fn is_not_direct_otel_target(metadata: &tracing::Metadata<'_>) -> boo
   !is_direct_otel_target(metadata)
 }
 
-// These conditional span helpers only need to inspect the currently entered span because that is
-// the implicit parent `tracing` will attach to a newly-created span.
+// Used by the legacy error-only capture helper, which uses tracing's implicit parent.
 #[doc(hidden)]
 #[must_use]
 #[inline]
@@ -270,6 +298,54 @@ pub fn current_span_is_direct_otel() -> bool {
   tracing::Span::current()
     .metadata()
     .is_some_and(is_direct_otel_target)
+}
+
+/// Resolve a conditional span's parent before evaluating its fields. The outer option controls
+/// creation; the inner option is the explicit parent, or `None` for a standalone span.
+#[doc(hidden)]
+#[must_use]
+pub fn if_parent_span_parent(
+  callsite: &str,
+  module: &str,
+  effective_name: Option<&str>,
+) -> Option<Option<Id>> {
+  tracing::dispatcher::get_default(|dispatch| {
+    // Inspect the current span without cloning a tracing handle just to check its routing.
+    let current = dispatch.current_span();
+    // Ordinary logging spans are transparent. Stop at the nearest OTel parent, even if it
+    // is pending or disabled: don't bypass it and attach to a more distant recording span.
+    let parent = current
+      .id()
+      .and_then(|id| dispatch.downcast_ref::<Registry>()?.span(id))
+      .and_then(|span| {
+        span
+          .scope()
+          .find(|span| is_direct_otel_target(span.metadata()))
+      });
+    if let Some(parent) = &parent
+      && parent
+        .extensions()
+        .get::<OtelSpanState>()
+        .and_then(|state| state.managed.as_ref())
+        .is_none_or(crate::ManagedSpan::allows_child)
+    {
+      return Some(Some(parent.id()));
+    }
+    let generation = dispatch
+      .downcast_ref::<Exporters>()
+      .and_then(Exporters::current);
+    let policy = generation
+      .as_ref()
+      .map(|generation| generation.control())
+      .or_else(|| dispatch.downcast_ref::<ExportControl>())
+      .and_then(ExportControl::server_policy);
+    match policy?.unparented_span(callsite, module, effective_name) {
+      UnparentedSpan::Skip => None,
+      UnparentedSpan::StartRoot => Some(None),
+      // An observation-only span keeps its logical ancestry so it can read scope fields.
+      UnparentedSpan::Observe => Some(parent.map(|parent| parent.id())),
+    }
+  })
 }
 
 pub(crate) fn global_filter_rules(base_rules: &str, enable_direct_otel: bool) -> String {
@@ -324,33 +400,27 @@ where
       ));
     },
   };
-  let tracer = ExportControl::tracer(provider.tracer(options.tracer_name));
-
-  let layer = build_direct_otel_layer(tracer, control);
-
-  Ok(OtelLayer { layer, provider })
+  Ok(OtelLayer {
+    tracer: provider.tracer(options.tracer_name),
+    provider,
+    control,
+    runtime: Some(Handle::current()),
+  })
 }
 
 fn active_tokio_runtime_flavor() -> anyhow::Result<RuntimeFlavor> {
   Ok(Handle::try_current()?.runtime_flavor())
 }
 
-pub(crate) fn build_direct_otel_layer<T>(tracer: T, control: ExportControl) -> RegistryLayer
-where
-  T: opentelemetry::trace::Tracer + Send + Sync + 'static,
-  T::Span: Send + Sync,
-{
-  // Keep routing outside `tracing-opentelemetry`'s own `Filtered` wrapper so the layer can be
-  // replaced safely during the second-stage logger configuration. This is the same upstream reload
-  // limitation described in tokio-rs/tracing#1629 and tokio-rs/tracing#2101.
+pub(crate) fn build_direct_otel_layer(exporters: Arc<Exporters>) -> RegistryLayer {
   crate::box_capturing_otel_layer(
     tracing_opentelemetry::layer()
-      .with_tracer(tracer)
+      .with_tracer(RoutingTracer(exporters.clone()))
       .with_level(true)
       .with_location(false)
       .with_threads(false)
       .with_target(false),
-    control,
+    exporters,
   )
 }
 
@@ -358,6 +428,8 @@ where
 // ConditionalTrace
 //
 
+// TODO(server-workflows): Migrate error-only capture callers to workflows once they can express
+// the same completion/cancellation contract. Keep this independent routing until that migration.
 /// An independently retained local capture whose decision applies to its controlled child spans.
 /// Clones share one decision. Dropping the last handle without a decision discards the capture.
 /// Only the existing dedicated OTEL target is recorded; ordinary library spans stay excluded.
@@ -399,9 +471,17 @@ impl ConditionalTrace {
       opentelemetry::Context::new()
     };
     let group = span
-      .with_subscriber(|(_, dispatch)| {
-        dispatch
-          .downcast_ref::<ExportControl>()?
+      .with_subscriber(|(id, dispatch)| {
+        let generation = dispatch
+          .downcast_ref::<Registry>()?
+          .span(id)?
+          .extensions()
+          .get::<OtelSpanState>()
+          .map(|state| state.generation.clone());
+        generation
+          .as_ref()
+          .map(|generation| generation.control())
+          .or_else(|| dispatch.downcast_ref::<ExportControl>())?
           .register_root(&span, limits)
       })
       .flatten();
@@ -415,7 +495,7 @@ impl ConditionalTrace {
     }
   }
 
-  /// Whether the entered parent at capture creation qualified for the `otel_*_if_parent!` macros.
+  /// Whether the entered parent at capture creation was a direct `OTel` span.
   #[must_use]
   pub fn has_ambient_parent(&self) -> bool {
     self.has_ambient_parent
@@ -455,7 +535,7 @@ where
 }
 
 /// Export final errors, selected successes, and completed operations with a direct OTEL parent.
-/// Parent eligibility uses the `otel_*_if_parent!` predicate at capture creation; cancellation
+/// Parent eligibility uses the legacy direct-parent check at capture creation; cancellation
 /// remains suppressed in every case.
 pub fn instrument_on_error_or_sample<F, T, E>(
   future: F,
@@ -494,7 +574,7 @@ where
 }
 
 /// Create an independently retained capture beneath the current direct OTEL parent, or a trace root
-/// when no such parent exists. Parent eligibility matches the `otel_*_if_parent!` macros.
+/// when no such parent exists. It intentionally keeps the legacy direct-parent check.
 /// Use `otel::instrument_on_error` to decide retention from the operation's final Result.
 /// Local debug lifecycle output can still display suppressed spans; only collector export is gated.
 /// Use `limits: TraceCaptureLimits { ... }` before the name to override the default buffer limits.
@@ -506,6 +586,7 @@ macro_rules! otel_span_on_error {
       parent: None,
       $crate::otel::__tracing::Level::INFO,
       $name,
+      bd_log.conditional = $crate::otel::__tracing::field::Empty,
       otel.status_code = $crate::otel::__tracing::field::Empty,
       otel.status_description = $crate::otel::__tracing::field::Empty
       $(, $($fields)*)?
@@ -530,42 +611,27 @@ macro_rules! otel_span {
   };
 }
 
-#[macro_export]
-macro_rules! otel_trace_span {
-  ($name:expr) => {
-    $crate::otel_span!(tracing::Level::TRACE, $name)
-  };
-  ($name:expr, $($fields:tt)*) => {
-    $crate::otel_span!(tracing::Level::TRACE, $name, $($fields)*)
-  };
-}
-
+/// Create a child when the parent admits tracing. Otherwise, the span stays off unless
+/// selected by a workflow for standalone capture or observation.
 #[macro_export]
 macro_rules! otel_span_if_parent {
-  ($level:expr, $name:expr) => {{
-    if $crate::otel::current_span_is_direct_otel() {
-      $crate::otel_span!($level, $name)
+  ($level:expr, $name:expr $(, $($fields:tt)*)?) => {
+    $crate::otel_span_if_parent!(@route None, $level, $name $(, $($fields)*)?)
+  };
+  (@route $effective:expr, $level:expr, $name:expr $(, $($fields:tt)*)?) => {{
+    if let Some(parent) = $crate::otel::if_parent_span_parent($name, module_path!(), $effective) {
+      $crate::otel::__tracing::span!(
+        target: $crate::OTEL_TARGET,
+        parent: parent,
+        $level,
+        $name,
+        bd_log.if_parent = $crate::otel::__tracing::field::Empty
+        $(, $($fields)*)?
+      )
     } else {
-      tracing::Span::none()
+      $crate::otel::__tracing::Span::none()
     }
   }};
-  ($level:expr, $name:expr, $($fields:tt)*) => {{
-    if $crate::otel::current_span_is_direct_otel() {
-      $crate::otel_span!($level, $name, $($fields)*)
-    } else {
-      tracing::Span::none()
-    }
-  }};
-}
-
-#[macro_export]
-macro_rules! otel_trace_span_if_parent {
-  ($name:expr) => {
-    $crate::otel_span_if_parent!(tracing::Level::TRACE, $name)
-  };
-  ($name:expr, $($fields:tt)*) => {
-    $crate::otel_span_if_parent!(tracing::Level::TRACE, $name, $($fields)*)
-  };
 }
 
 #[macro_export]
@@ -580,31 +646,18 @@ macro_rules! otel_debug_span_if_parent {
 
 #[macro_export]
 macro_rules! otel_info_span_if_parent {
+  (effective: $effective:expr, $name:expr, $($fields:tt)*) => {{
+    let effective = $effective;
+    $crate::otel_span_if_parent!(
+      @route Some(effective), tracing::Level::INFO, $name, otel.name = effective, $($fields)*
+    )
+  }};
+
   ($name:expr) => {
     $crate::otel_span_if_parent!(tracing::Level::INFO, $name)
   };
   ($name:expr, $($fields:tt)*) => {
     $crate::otel_span_if_parent!(tracing::Level::INFO, $name, $($fields)*)
-  };
-}
-
-#[macro_export]
-macro_rules! otel_warn_span_if_parent {
-  ($name:expr) => {
-    $crate::otel_span_if_parent!(tracing::Level::WARN, $name)
-  };
-  ($name:expr, $($fields:tt)*) => {
-    $crate::otel_span_if_parent!(tracing::Level::WARN, $name, $($fields)*)
-  };
-}
-
-#[macro_export]
-macro_rules! otel_error_span_if_parent {
-  ($name:expr) => {
-    $crate::otel_span_if_parent!(tracing::Level::ERROR, $name)
-  };
-  ($name:expr, $($fields:tt)*) => {
-    $crate::otel_span_if_parent!(tracing::Level::ERROR, $name, $($fields)*)
   };
 }
 
@@ -688,28 +741,4 @@ macro_rules! otel_error {
   ($($fields:tt)*) => {
     $crate::otel_event!(tracing::Level::ERROR, $($fields)*)
   };
-}
-
-#[macro_export]
-macro_rules! otel_instrument {
-  ($future:expr, $level:expr, $name:expr) => {{
-    use tracing::Instrument as _;
-    ($future).instrument($crate::otel_span!($level, $name))
-  }};
-  ($future:expr, $level:expr, $name:expr, $($fields:tt)*) => {{
-    use tracing::Instrument as _;
-    ($future).instrument($crate::otel_span!($level, $name, $($fields)*))
-  }};
-}
-
-#[macro_export]
-macro_rules! otel_instrument_if_parent {
-  ($future:expr, $level:expr, $name:expr) => {{
-    use tracing::Instrument as _;
-    ($future).instrument($crate::otel_span_if_parent!($level, $name))
-  }};
-  ($future:expr, $level:expr, $name:expr, $($fields:tt)*) => {{
-    use tracing::Instrument as _;
-    ($future).instrument($crate::otel_span_if_parent!($level, $name, $($fields)*))
-  }};
 }

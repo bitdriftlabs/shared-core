@@ -69,12 +69,13 @@ mod tests;
 
 mod conditional_export;
 pub mod otel;
+mod otel_reload;
+pub mod server_capture;
 #[doc(hidden)]
 pub mod test;
 
 use anyhow::anyhow;
 use conditional_export::{CaptureGroup, ExportControl};
-use opentelemetry_sdk::trace::SdkTracerProvider;
 pub use otel::{
   LogConfig,
   LogOutput,
@@ -89,7 +90,25 @@ pub use otel::{
   current_trace_request_id,
   set_remote_parent,
 };
-pub use parking_lot::Mutex as ParkingLotMutex;
+use otel_reload::{Exporters, Generation};
+use server_capture::{
+  ClosingGuard,
+  EventOutput,
+  FieldLimits,
+  FieldVisitor,
+  Fields,
+  ManagedSpan,
+  ObservationRule,
+  ObservationScope,
+  Policy,
+  RootContext,
+  RoutingName,
+  SpanObservation,
+  SpanRoute,
+  with_event_name,
+};
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 use std::{fmt, io};
@@ -101,6 +120,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::FormatFields;
 use tracing_subscriber::fmt::format::{Compact, DefaultFields, FmtSpan, Writer};
 use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::registry::SpanRef;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
@@ -203,13 +223,16 @@ struct TargetedLayer<L, Marker> {
   inner: L,
   predicate: MetadataPredicate,
   marker: PhantomData<fn() -> Marker>,
-  capture: Option<ExportControl>,
+  exporters: Option<Arc<Exporters>>,
+  console_policy: Option<Arc<dyn Policy>>,
 }
 
 struct SpanRouteMarker<Marker>(PhantomData<fn() -> Marker>);
 
 struct DirectOtelRoute;
 struct NonDirectOtelRoute;
+struct MirroredConsoleRoute;
+struct DebugConsoleRoute;
 
 impl<L, Marker> TargetedLayer<L, Marker> {
   fn new(inner: L, predicate: MetadataPredicate) -> Self {
@@ -217,9 +240,222 @@ impl<L, Marker> TargetedLayer<L, Marker> {
       inner,
       predicate,
       marker: PhantomData,
-      capture: None,
+      exporters: None,
+      console_policy: None,
     }
   }
+
+  fn event_output(&self, event: &Event<'_>, ctx: &Context<'_, Registry>) -> EventOutput {
+    let generation = self
+      .exporters
+      .as_ref()
+      .and_then(|exporters| exporters.current());
+    let export_policy = generation
+      .as_ref()
+      .and_then(|generation| generation.control().server_policy());
+    let Some(policy) = export_policy.or_else(|| {
+      self
+        .console_policy
+        .as_deref()
+        .filter(|_| otel::is_direct_otel_target(event.metadata()))
+    }) else {
+      return EventOutput::Forward;
+    };
+    // Only the exporter layer evaluates workflows and releases captures. Mirrored console
+    // output consults the same routing policy without running actions a second time.
+    let mut scope = || {
+      ctx.event_span(event).and_then(|span| {
+        span
+          .scope()
+          .find_map(|ancestor| {
+            let extensions = ancestor.extensions();
+            let state = extensions.get::<OtelSpanState>()?;
+            Some(
+              state
+                .managed
+                .as_ref()
+                .and_then(|managed| managed.scope.clone()),
+            )
+          })
+          .flatten()
+      })
+    };
+    let mut fields = || {
+      let mut fields = Fields::new();
+      event.record(&mut FieldVisitor::new(
+        &mut fields,
+        policy.field_limits().max_string_bytes,
+      ));
+      fields
+    };
+    with_event_name(event, |name| {
+      if export_policy.is_some() {
+        policy.event(name, &mut fields, &mut scope)
+      } else {
+        policy.event_output(name)
+      }
+    })
+  }
+}
+
+struct OtelParent {
+  generation: Arc<Generation>,
+  managed: Option<ManagedSpan>,
+  legacy: bool,
+}
+
+impl OtelParent {
+  fn resolve(parent: &SpanRef<'_, Registry>) -> Option<Self> {
+    parent.scope().find_map(|ancestor| {
+      let extensions = ancestor.extensions();
+      let state = extensions.get::<OtelSpanState>()?;
+      Some(Self {
+        generation: state.generation.clone(),
+        managed: state.managed.as_ref().map(|managed| ManagedSpan {
+          recording: managed.allows_child(),
+          scope: managed.scope.clone(),
+          root: false,
+        }),
+        legacy: state.legacy,
+      })
+    })
+  }
+}
+
+/// Managed ancestry wins over local and remote defaults. Legacy conditional-on-error spans
+/// keep their own export contract; observation is independent of both.
+fn plan_span(
+  policy: &dyn Policy,
+  attrs: &Attributes<'_>,
+  parent: Option<OtelParent>,
+  observation_parent: Option<&SpanRef<'_, Registry>>,
+) -> (
+  Option<ManagedSpan>,
+  Option<SpanObservation>,
+  Option<Arc<ObservationScope>>,
+  bool,
+) {
+  let metadata = attrs.metadata();
+  let has_otel_parent = parent.is_some();
+  let legacy = metadata.fields().field("bd_log.conditional").is_some()
+    || parent.as_ref().is_some_and(|parent| parent.legacy);
+  let managed = parent.and_then(|parent| parent.managed);
+
+  // Empty, static call-site markers carry a default without exporting an OTel attribute.
+  let if_parent = metadata.fields().field("bd_log.if_parent").is_some();
+  let local_default = if if_parent || metadata.fields().field("bd_log.default_off").is_some() {
+    Some(false)
+  } else {
+    metadata.fields().field("bd_log.default_on").map(|_| true)
+  };
+  // An inherited span gets one capture owner, even when a second workflow targets its
+  // call site. Observation is still planned independently.
+  // TODO(server-workflows): Support nested retention/release separately from OTel parentage.
+  // Define how an early subtree release avoids duplicate export and handles a buffered parent
+  // that may never export before allowing a child policy to acquire its own buffer.
+  let inherit_parent = if_parent && (managed.is_some() || has_otel_parent);
+  let limits = OnceCell::new();
+  let limits = || *limits.get_or_init(|| policy.field_limits());
+  let root_scope = OnceCell::new();
+  let root_scope_ref = || root_scope.get_or_init(|| make_observation_scope(attrs, None, limits()));
+  let plan = policy.span_plan(
+    metadata.name(),
+    (managed.is_none() && !legacy && !inherit_parent).then_some(RootContext {
+      module: metadata.module_path(),
+      local_default,
+      has_otel_parent,
+      fields: &|| root_scope_ref().fields.clone(),
+    }),
+  );
+  let retain_context = policy.retains_root_context()
+    && !metadata.fields().is_empty()
+    && !inherit_parent
+    && (local_default.is_some() || (!has_otel_parent && managed.is_none() && !legacy));
+  let managed = managed.or_else(|| match plan.route {
+    SpanRoute::Export => None,
+    SpanRoute::Disable => Some(ManagedSpan {
+      recording: false,
+      scope: None,
+      root: true,
+    }),
+    SpanRoute::Capture(scope) => Some(ManagedSpan {
+      recording: true,
+      scope: Some(scope),
+      root: true,
+    }),
+  });
+  let observation = plan
+    .observations
+    .as_deref()
+    .and_then(|rules| start_span_observation(rules, attrs, observation_parent, limits()));
+  // Retain root context for policies deployed while the connection is already open.
+  // Managed captures share this field view rather than recording the root twice.
+  let scope = if retain_context || root_scope.get().is_some() {
+    Some(root_scope_ref().clone())
+  } else {
+    plan
+      .scope_fields
+      .map(|keys| make_observation_scope(attrs, Some(keys), limits()))
+  };
+  (managed, observation, scope, legacy)
+}
+
+fn make_observation_scope(
+  attrs: &Attributes<'_>,
+  keys: Option<Arc<HashSet<String>>>,
+  limits: FieldLimits,
+) -> Arc<ObservationScope> {
+  let scope = Arc::new(ObservationScope::new(keys));
+  attrs.record(&mut FieldVisitor::selected(
+    Arc::make_mut(&mut scope.fields.lock()),
+    scope.keys.as_deref(),
+    limits.max_string_bytes,
+    if scope.keys.is_some() {
+      limits.max_scope_fields
+    } else {
+      limits.max_root_fields
+    },
+  ));
+  scope
+}
+
+fn start_span_observation(
+  rules: &[Arc<ObservationRule>],
+  attrs: &Attributes<'_>,
+  parent: Option<&SpanRef<'_, Registry>>,
+  limits: FieldLimits,
+) -> Option<SpanObservation> {
+  let mut name = RoutingName("otel.name", None);
+  attrs.record(&mut name);
+  let name = name.1.unwrap_or_else(|| attrs.metadata().name().to_owned());
+  let rule = rules
+    .iter()
+    .find(|rule| rule.span_name.as_deref() == Some(name.as_str()))
+    .or_else(|| rules.iter().find(|rule| rule.span_name.is_none()))?;
+  let scope = rule.scope_name.as_ref().and_then(|scope_name| {
+    let span = parent?
+      .scope()
+      .find(|span| span.metadata().name() == scope_name)?;
+    span.extensions().get::<OtelSpanState>()?.scope.clone()
+  });
+  let mut fields = Fields::new();
+  attrs.record(&mut FieldVisitor::selected(
+    &mut fields,
+    Some(&rule.span_fields),
+    limits.max_string_bytes,
+    limits.max_observation_fields,
+  ));
+  Some(SpanObservation::new(name, rule.clone(), scope, fields))
+}
+
+// One registry entry per direct OTel span. This also marks an unmanaged span as a
+// boundary so routing can stop at it rather than walking the rest of the trace.
+struct OtelSpanState {
+  generation: Arc<Generation>,
+  managed: Option<ManagedSpan>,
+  observation: Option<SpanObservation>,
+  scope: Option<Arc<ObservationScope>>,
+  legacy: bool,
 }
 
 impl<L, Marker> Layer<Registry> for TargetedLayer<L, Marker>
@@ -232,20 +468,132 @@ where
       return;
     }
 
+    let parent = self.exporters.as_ref().and_then(|_| {
+      if attrs.is_contextual() {
+        ctx.lookup_current()
+      } else {
+        attrs.parent().and_then(|id| ctx.span(id))
+      }
+    });
+    let otel_parent = parent.as_ref().and_then(OtelParent::resolve);
+    // Keep a trace's callbacks and buffered children on the provider that started it.
+    // Only a new trace chooses the current exporter generation.
+    let generation = self.exporters.as_ref().and_then(|exporters| {
+      otel_parent.as_ref().map_or_else(
+        || exporters.current(),
+        |parent| Some(parent.generation.clone()),
+      )
+    });
+    if self.exporters.is_some() && generation.is_none() {
+      return;
+    }
     if let Some(span) = ctx.span(id) {
-      span
-        .extensions_mut()
-        .insert(SpanRouteMarker::<Marker>(PhantomData));
+      let policy = generation
+        .as_ref()
+        .and_then(|generation| generation.control().server_policy());
+      let (managed, observation, scope, legacy) =
+        policy.map_or((None, None, None, false), |policy| {
+          // The macro opens a separate OTel trace when the entered parent is pending.
+          // Observation still needs that logical ancestor's fields.
+          let logical_parent = (attrs.is_root()
+            && attrs.fields().field("bd_log.if_parent").is_some())
+          .then(|| ctx.lookup_current())
+          .flatten();
+          plan_span(
+            policy,
+            attrs,
+            otel_parent,
+            parent.as_ref().or(logical_parent.as_ref()),
+          )
+        });
+
+      let mut extensions = span.extensions_mut();
+      if let Some(generation) = &generation {
+        let recording = managed.as_ref().is_none_or(|managed| managed.recording);
+        extensions.insert(OtelSpanState {
+          generation: generation.clone(),
+          managed,
+          observation,
+          scope,
+          legacy,
+        });
+        if !recording {
+          return;
+        }
+      }
+      extensions.insert(SpanRouteMarker::<Marker>(PhantomData));
     }
 
-    if self.capture.is_some() {
+    drop(parent);
+    if let Some(generation) = generation {
       ExportControl::register_child(attrs, id, &ctx);
+      generation.building(|| self.inner.on_new_span(attrs, id, ctx));
+    } else {
+      self.inner.on_new_span(attrs, id, ctx);
     }
-    self.inner.on_new_span(attrs, id, ctx);
   }
 
   fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, Registry>) {
-    if span_matches_route::<Marker>(&ctx, id) {
+    let Some(span) = ctx.span(id) else { return };
+    let (routed, scope, has_observation, managed, generation) = {
+      let extensions = span.extensions();
+      let routed = extensions.get::<SpanRouteMarker<Marker>>().is_some();
+      let state = self
+        .exporters
+        .as_ref()
+        .and_then(|_| extensions.get::<OtelSpanState>());
+      state.map_or((routed, None, false, None, None), |state| {
+        let managed = state
+          .managed
+          .as_ref()
+          .filter(|managed| routed && managed.root)
+          .and_then(|managed| managed.scope.clone());
+        (
+          routed,
+          state.scope.clone(),
+          state.observation.is_some(),
+          managed,
+          Some(state.generation.clone()),
+        )
+      })
+    };
+    if (scope.is_some() || has_observation || managed.is_some())
+      && let Some(policy) = generation
+        .as_ref()
+        .and_then(|generation| generation.control().server_policy())
+    {
+      let limits = policy.field_limits();
+      if let Some(scope) = scope {
+        values.record(&mut FieldVisitor::selected(
+          Arc::make_mut(&mut scope.fields.lock()),
+          scope.keys.as_deref(),
+          limits.max_string_bytes,
+          if scope.keys.is_some() {
+            limits.max_scope_fields
+          } else {
+            limits.max_root_fields
+          },
+        ));
+      }
+      if has_observation
+        && let Some(observation) = span
+          .extensions_mut()
+          .get_mut::<OtelSpanState>()
+          .and_then(|state| state.observation.as_mut())
+      {
+        values.record(&mut FieldVisitor::selected(
+          &mut observation.fields,
+          Some(&observation.rule.span_fields),
+          limits.max_string_bytes,
+          limits.max_observation_fields,
+        ));
+      }
+      if let Some(scope) = managed {
+        scope.root_updated();
+      }
+    }
+    drop(span);
+    if routed {
       self.inner.on_record(id, values, ctx);
     }
   }
@@ -257,7 +605,8 @@ where
   }
 
   fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
-    if (self.predicate)(event.metadata()) {
+    if (self.predicate)(event.metadata()) && self.event_output(event, &ctx) == EventOutput::Forward
+    {
       self.inner.on_event(event, ctx);
     }
   }
@@ -275,27 +624,61 @@ where
   }
 
   fn on_close(&self, id: Id, ctx: Context<'_, Registry>) {
-    if span_matches_route::<Marker>(&ctx, &id) {
-      let group = self.capture.as_ref().and_then(|_| {
-        ctx
-          .span(&id)
-          .and_then(|span| span.extensions().get::<CaptureGroup>().cloned())
-      });
+    let Some(span) = ctx.span(&id) else { return };
+    let (routed, generation, observed, group, managed) = {
+      let extensions = span.extensions();
+      let routed = extensions.get::<SpanRouteMarker<Marker>>().is_some();
+      let state = self
+        .exporters
+        .as_ref()
+        .and_then(|_| extensions.get::<OtelSpanState>());
+      let generation = state.map(|state| state.generation.clone());
+      let observed = state.is_some_and(|state| state.observation.is_some());
+      let group = state
+        .filter(|_| routed)
+        .and_then(|_| extensions.get::<CaptureGroup>().cloned());
+      let managed = state
+        .filter(|_| routed)
+        .and_then(|state| state.managed.clone());
+      (routed, generation, observed, group, managed)
+    };
+    let control = generation.as_ref().map(|generation| generation.control());
+    let policy = control.and_then(ExportControl::server_policy);
+    let mut observed = if observed {
+      let observation = span
+        .extensions_mut()
+        .get_mut::<OtelSpanState>()
+        .and_then(|state| state.observation.take());
+      observation
+        .zip(policy)
+        .map(|(mut observation, policy)| observation.close(policy.field_limits().max_scope_fields))
+    } else {
+      None
+    };
+    drop(span);
+    if routed {
+      let closing = control
+        .zip(managed)
+        .and_then(|(control, managed)| ClosingGuard::enter(control, managed, &mut observed));
       self.inner.on_close(id, ctx);
+      observed = observed.or_else(|| closing.and_then(ClosingGuard::finish));
       if let Some(group) = group {
         group.close_member();
       }
+    }
+    if let Some((observed, policy)) = observed.zip(policy) {
+      policy.span_closed(&observed.0, &observed.1);
     }
   }
 
   unsafe fn downcast_raw(&self, id: TypeId) -> Option<*const ()> {
     if id == TypeId::of::<Self>() {
       Some(std::ptr::from_ref(self).cast())
-    } else if id == TypeId::of::<ExportControl>() && self.capture.is_some() {
+    } else if id == TypeId::of::<Exporters>() && self.exporters.is_some() {
       self
-        .capture
-        .as_ref()
-        .map(|control| std::ptr::from_ref(control).cast())
+        .exporters
+        .as_deref()
+        .map(|exporters| std::ptr::from_ref(exporters).cast())
     } else {
       unsafe { self.inner.downcast_raw(id) }
     }
@@ -315,12 +698,12 @@ where
   TargetedLayer::<L, DirectOtelRoute>::new(inner, otel::is_direct_otel_target).boxed()
 }
 
-pub(crate) fn box_capturing_otel_layer<L>(inner: L, control: ExportControl) -> RegistryLayer
+pub(crate) fn box_capturing_otel_layer<L>(inner: L, exporters: Arc<Exporters>) -> RegistryLayer
 where
   L: Layer<Registry> + Send + Sync + 'static,
 {
   let mut layer = TargetedLayer::<L, DirectOtelRoute>::new(inner, otel::is_direct_otel_target);
-  layer.capture = Some(control);
+  layer.exporters = Some(exporters);
   layer.boxed()
 }
 
@@ -335,43 +718,28 @@ where
 // ReloadableLayerStack
 //
 
-// `tracing_opentelemetry::OpenTelemetrySpanExt` discovers the OTEL layer by downcasting the
-// current subscriber dispatch to tracing-opentelemetry's internal `WithContext` helper. That
-// works with ordinary `Layered` composition, but it breaks once the OTEL layer is hidden behind
-// `tracing_subscriber::reload::Layer`, because the upstream reload wrapper intentionally does not
-// forward general downcasts. The current docs call this out explicitly, and the underlying
-// constraints are the same ones described in tokio-rs/tracing#1629 and tokio-rs/tracing#2101.
-//
-// We still need two-stage logger configuration: services initialize local console logging early,
-// then attach OTEL once config is available. The global filter reload path can keep using
-// `tracing_subscriber::reload::Layer`, because it does not participate in `WithContext`
-// downcasting. The layer collection itself, however, must preserve downcasts to the *current*
-// inner OTEL layer so `current_trace_context_headers` and `set_remote_parent`
-// continue to work after reconfiguration.
-//
-// This wrapper is deliberately narrow:
-// - It preserves the current `Vec<Layer>`-style callback semantics for the layer set we build in
-//   `build_registry_layers`.
-// - It forwards `downcast_raw` to the active inner layers so the tracing-opentelemetry extension
-//   methods can reach `WithContext`.
-// - It does *not* attempt to solve the broader upstream `on_layer`/per-layer-filter registration
-//   problem during reload. We intentionally avoid reloadable `Filtered` layers elsewhere in this
-//   crate for that reason.
+// Only console layers are swapped. The installed OTel layer supplies downcast references for
+// the entire lifetime of the subscriber; exporter generations switch behind that stable bridge.
 #[derive(Clone)]
 struct ReloadableLayerStackHandle {
   layers: Arc<parking_lot::RwLock<Vec<RegistryLayer>>>,
 }
 
 struct ReloadableLayerStack {
+  otel: RegistryLayer,
   layers: Arc<parking_lot::RwLock<Vec<RegistryLayer>>>,
 }
 
 impl ReloadableLayerStack {
-  fn new(layers: Vec<RegistryLayer>) -> (Self, ReloadableLayerStackHandle) {
+  fn new(
+    layers: Vec<RegistryLayer>,
+    exporters: Arc<Exporters>,
+  ) -> (Self, ReloadableLayerStackHandle) {
     let layers = Arc::new(parking_lot::RwLock::new(layers));
 
     (
       Self {
+        otel: otel::build_direct_otel_layer(exporters),
         layers: layers.clone(),
       },
       ReloadableLayerStackHandle { layers },
@@ -393,7 +761,7 @@ impl Layer<Registry> for ReloadableLayerStack {
   }
 
   fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
-    let mut interest = Interest::never();
+    let mut interest = self.otel.register_callsite(metadata);
 
     for next in self
       .layers
@@ -431,78 +799,57 @@ impl Layer<Registry> for ReloadableLayerStack {
     for layer in self.layers.read().iter() {
       layer.on_new_span(attrs, id, ctx.clone());
     }
-  }
-
-  fn max_level_hint(&self) -> Option<LevelFilter> {
-    let mut max_level = Some(LevelFilter::OFF);
-
-    for layer in self.layers.read().iter() {
-      match (max_level, layer.max_level_hint()) {
-        (_, None) | (None, Some(_)) => return None,
-        (Some(current), Some(next)) => {
-          max_level = Some(std::cmp::max(current, next));
-        },
-      }
-    }
-
-    max_level
+    self.otel.on_new_span(attrs, id, ctx);
   }
 
   fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, Registry>) {
     for layer in self.layers.read().iter() {
       layer.on_record(id, values, ctx.clone());
     }
+    self.otel.on_record(id, values, ctx);
   }
 
   fn on_follows_from(&self, id: &Id, follows: &Id, ctx: Context<'_, Registry>) {
     for layer in self.layers.read().iter() {
       layer.on_follows_from(id, follows, ctx.clone());
     }
+    self.otel.on_follows_from(id, follows, ctx);
   }
 
   fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
     for layer in self.layers.read().iter() {
       layer.on_event(event, ctx.clone());
     }
+    self.otel.on_event(event, ctx);
   }
 
   fn on_enter(&self, id: &Id, ctx: Context<'_, Registry>) {
     for layer in self.layers.read().iter() {
       layer.on_enter(id, ctx.clone());
     }
+    self.otel.on_enter(id, ctx);
   }
 
   fn on_exit(&self, id: &Id, ctx: Context<'_, Registry>) {
     for layer in self.layers.read().iter() {
       layer.on_exit(id, ctx.clone());
     }
+    self.otel.on_exit(id, ctx);
   }
 
   fn on_close(&self, id: Id, ctx: Context<'_, Registry>) {
-    let layers = self.layers.read();
-    if let Some((last, rest)) = layers.split_last() {
-      for layer in rest {
-        layer.on_close(id.clone(), ctx.clone());
-      }
-      last.on_close(id, ctx);
+    for layer in self.layers.read().iter() {
+      layer.on_close(id.clone(), ctx.clone());
     }
+    self.otel.on_close(id, ctx);
   }
 
   unsafe fn downcast_raw(&self, id: TypeId) -> Option<*const ()> {
     if id == TypeId::of::<Self>() {
-      return Some(std::ptr::from_ref(self).cast());
+      Some(std::ptr::from_ref(self).cast())
+    } else {
+      unsafe { self.otel.downcast_raw(id) }
     }
-
-    // Preserve the same "first matching child wins" lookup shape that ordinary layered
-    // composition uses. This is the key behavior `tracing-opentelemetry` relies on when it
-    // looks up its internal `WithContext` shim via `OpenTelemetrySpanExt`.
-    for layer in self.layers.read().iter() {
-      if let Some(raw) = unsafe { layer.downcast_raw(id) } {
-        return Some(raw);
-      }
-    }
-
-    None
   }
 }
 
@@ -514,7 +861,8 @@ impl Layer<Registry> for ReloadableLayerStack {
 struct LoggerState {
   reload_filter: Option<ReloadFilterFn>,
   reload_layers: Option<ReloadLayersFn>,
-  otel_provider: Option<SdkTracerProvider>,
+  exporters: Option<Arc<Exporters>>,
+  server_policy: Option<Arc<dyn Policy>>,
   direct_otel_enabled: bool,
 }
 
@@ -534,7 +882,8 @@ impl SwapLogger {
       state: Mutex::new(LoggerState {
         reload_filter: None,
         reload_layers: None,
-        otel_provider: None,
+        exporters: None,
+        server_policy: None,
         direct_otel_enabled: false,
       }),
     }
@@ -575,8 +924,10 @@ impl SwapLogger {
     let (filter, reload_handle) = tracing_subscriber::reload::Layer::new(EnvFilter::new(
       otel::global_filter_rules(&config.log_filter, direct_otel_enabled),
     ));
-    let (layers, otel_provider) = build_registry_layers(config)?;
-    let (layers, layers_handle) = ReloadableLayerStack::new(layers);
+    let exporters = Arc::new(Exporters::default());
+    exporters.replace(build_exporter(config)?);
+    let (layers, layers_handle) =
+      ReloadableLayerStack::new(build_console_layers(config), exporters.clone());
 
     Registry::default().with(layers).with(filter).try_init()?;
 
@@ -590,7 +941,8 @@ impl SwapLogger {
         layers_handle.reload(layers);
         Ok(())
       }));
-      state.otel_provider = otel_provider;
+      state.exporters = Some(exporters);
+      state.server_policy.clone_from(&config.server_policy);
       state.direct_otel_enabled = direct_otel_enabled;
     }
 
@@ -601,13 +953,14 @@ impl SwapLogger {
 
   fn reload_config(config: &LogConfig) -> anyhow::Result<()> {
     let direct_otel_enabled = direct_otel_output_enabled(config);
-    let (layers, new_otel_provider) = build_registry_layers(config)?;
+    let layers = build_console_layers(config);
+    let next_exporter = build_exporter(config)?;
     let filter = EnvFilter::new(otel::global_filter_rules(
       &config.log_filter,
       direct_otel_enabled,
     ));
 
-    let old_otel_provider = {
+    let old_policy = {
       let mut state = Self::get().state.lock().unwrap();
       state
         .reload_layers
@@ -619,13 +972,23 @@ impl SwapLogger {
         .ok_or_else(|| anyhow!("logger has not been initialized"))?(filter)?;
 
       state.direct_otel_enabled = direct_otel_enabled;
-      std::mem::replace(&mut state.otel_provider, new_otel_provider)
+      if let Some(exporters) = &state.exporters {
+        exporters.replace(next_exporter);
+      }
+      std::mem::replace(&mut state.server_policy, config.server_policy.clone())
     };
 
     Self::update_log_max_level(&config.log_filter);
 
-    if let Some(provider) = old_otel_provider {
-      provider.shutdown()?;
+    if let Some(old_policy) = old_policy
+      && !config.server_policy.as_ref().is_some_and(|new| {
+        Arc::ptr_eq(&old_policy, new)
+          || old_policy
+            .lifecycle_id()
+            .is_some_and(|id| new.lifecycle_id() == Some(id))
+      })
+    {
+      old_policy.shutdown();
     }
 
     Ok(())
@@ -650,13 +1013,20 @@ impl SwapLogger {
 
   // Flush and stop the OTEL exporter if one was installed.
   pub fn shutdown() -> anyhow::Result<()> {
-    let provider = {
+    let (provider, policy) = {
       let mut state = Self::get().state.lock().unwrap();
-      state.otel_provider.take()
+      let provider = state
+        .exporters
+        .as_ref()
+        .and_then(|exporters| exporters.replace(None));
+      (provider, state.server_policy.take())
     };
+    if let Some(policy) = policy {
+      policy.shutdown();
+    }
 
     if let Some(provider) = provider {
-      provider.shutdown()?;
+      provider.provider().shutdown()?;
     }
 
     Ok(())
@@ -678,26 +1048,26 @@ fn direct_otel_output_enabled(config: &LogConfig) -> bool {
   config.otel.is_some() || direct_otel_span_debug_enabled()
 }
 
-fn build_registry_layers(
-  config: &LogConfig,
-) -> anyhow::Result<(Vec<RegistryLayer>, Option<SdkTracerProvider>)> {
-  // The layer order stays stable across startup and later reconfiguration. We always keep local
-  // console logging first so early initialization has a usable human-readable sink, and later
-  // reloads only add or adjust the OTEL-related routing around that local output.
+fn build_console_layers(config: &LogConfig) -> Vec<RegistryLayer> {
   let mut layers = vec![build_output_layer(config)];
   if direct_otel_span_debug_enabled() {
     layers.push(build_direct_otel_debug_layer(config));
   }
-  let otel_provider = match config.otel.as_ref() {
-    Some(otel_sink) => {
-      let OtelLayer { layer, provider } = otel_sink.build_layer()?;
-      layers.push(layer);
-      Some(provider)
-    },
-    None => None,
-  };
+  layers
+}
 
-  Ok((layers, otel_provider))
+fn build_exporter(config: &LogConfig) -> anyhow::Result<Option<OtelLayer>> {
+  config
+    .otel
+    .as_ref()
+    .map(|sink| {
+      let exporter = sink.build_layer()?;
+      if let Some(policy) = &config.server_policy {
+        exporter.control.set_server_policy(policy.clone());
+      }
+      Ok(exporter)
+    })
+    .transpose()
 }
 
 fn build_console_fmt_layer(config: &LogConfig) -> ConsoleFmtLayer {
@@ -712,11 +1082,14 @@ fn build_console_fmt_layer(config: &LogConfig) -> ConsoleFmtLayer {
 fn build_direct_otel_debug_layer(config: &LogConfig) -> RegistryLayer {
   // Keep the debug-only span view isolated from the ordinary output layer: separate cached field
   // storage avoids duplicated attributes in the synthesized `new`/`close` events.
-  box_direct_otel_layer(
+  let mut layer = TargetedLayer::<_, DebugConsoleRoute>::new(
     build_console_fmt_layer(config)
       .fmt_fields(DirectOtelDebugFields::default())
       .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE),
-  )
+    otel::is_direct_otel_target,
+  );
+  layer.console_policy.clone_from(&config.server_policy);
+  layer.boxed()
 }
 
 fn build_output_layer(config: &LogConfig) -> RegistryLayer {
@@ -728,6 +1101,10 @@ fn build_output_layer(config: &LogConfig) -> RegistryLayer {
 
   if exclude_direct_otel {
     box_non_direct_otel_layer(layer)
+  } else if let Some(policy) = &config.server_policy {
+    let mut layer = TargetedLayer::<_, MirroredConsoleRoute>::new(layer, |_| true);
+    layer.console_policy = Some(policy.clone());
+    layer.boxed()
   } else {
     layer.boxed()
   }

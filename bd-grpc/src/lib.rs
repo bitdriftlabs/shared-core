@@ -383,6 +383,12 @@ impl<OutgoingType: Message, IncomingType: MessageFull> StreamingApi<OutgoingType
     self.sender.send_raw(bytes).await
   }
 
+  /// Counts framed messages handed to the response channel, including failed enqueue attempts.
+  #[must_use]
+  pub const fn tx_message_count(&self) -> u64 {
+    self.sender.tx_messages_total.count()
+  }
+
   #[must_use]
   pub const fn bandwidth_stats(&self) -> BandwidthStatsSummary {
     let (rx, rx_decompressed) = self.receiver.decoder.bandwidth_stats();

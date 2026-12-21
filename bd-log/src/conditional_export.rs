@@ -4,6 +4,9 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
+//! TODO(server-workflows): Retire the local error-only capture path after its callers migrate
+//! to workflow-owned capture. Keep its independent lifecycle and budget in the meantime.
+//!
 //! Bounded, opt-in tail capture for a local operation and its explicitly routed descendants.
 //!
 //! A typed context value carries capture membership through SDK parent contexts. Registry
@@ -24,6 +27,7 @@
 #[path = "./conditional_export_test.rs"]
 mod tests;
 
+use crate::server_capture::{Policy, take_closing_scope};
 use opentelemetry::trace::{Span, SpanBuilder, SpanContext, SpanId, Status, TraceId, Tracer};
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_sdk::Resource;
@@ -36,8 +40,9 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::mem::size_of;
 use std::rc::Rc;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use tracing::span::{Attributes, Id};
 use tracing_subscriber::Registry;
@@ -46,6 +51,7 @@ use tracing_subscriber::registry::LookupSpan as _;
 
 type SpanKey = (TraceId, SpanId);
 const MAX_GLOBAL_BYTES: usize = 64 * 1_024 * 1_024;
+#[cfg(test)]
 static DROPPED_CAPTURES: AtomicU64 = AtomicU64::new(0);
 thread_local! {
   static END_CAPTURE: RefCell<Option<(SpanKey, CaptureGroup)>> = const { RefCell::new(None) };
@@ -53,7 +59,8 @@ thread_local! {
 
 /// Process-wide count of entire captures discarded because a resource limit or shutdown was
 /// reached.
-pub fn dropped_capture_count() -> u64 {
+#[cfg(test)]
+fn dropped_capture_count() -> u64 {
   DROPPED_CAPTURES.load(Ordering::Relaxed)
 }
 
@@ -179,6 +186,7 @@ impl CaptureGroup {
     if !state.dropped {
       state.dropped = true;
       self.discard_buffer(state);
+      #[cfg(test)]
       DROPPED_CAPTURES.fetch_add(1, Ordering::Relaxed);
       log::debug!("discarding conditional trace: capture limit or provider shutdown");
     }
@@ -385,9 +393,21 @@ struct ControlState {
 //
 
 #[derive(Clone, Debug, Default)]
-pub struct ExportControl(Arc<Mutex<ControlState>>);
+pub struct ExportControl(Arc<Mutex<ControlState>>, Arc<OnceLock<Arc<dyn Policy>>>);
 
 impl ExportControl {
+  pub(crate) fn set_server_policy(&self, policy: Arc<dyn Policy>) {
+    let _ = self.1.set(policy);
+  }
+
+  pub(crate) fn server_policy(&self) -> Option<&dyn Policy> {
+    self.1.get().map(Arc::as_ref)
+  }
+
+  pub(crate) fn same_provider(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.0, &other.0)
+  }
+
   fn reclaim_expired(&self, current_id: u64) {
     let groups: Vec<_> = self
       .0
@@ -593,6 +613,10 @@ impl<P: SpanProcessor + 'static> SpanProcessor for ExportControlledSpanProcessor
   }
 
   fn on_end(&self, span: SpanData) {
+    if let Some((scope, root, observed)) = take_closing_scope(&self.control) {
+      scope.complete(span, root, self.inner.clone(), observed);
+      return;
+    }
     let group = END_CAPTURE.with(|slot| {
       slot
         .borrow()
