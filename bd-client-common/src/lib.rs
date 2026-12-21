@@ -28,6 +28,7 @@ pub mod platform_mutex;
 pub mod report_layout;
 pub mod safe_file_cache;
 pub mod sdk_status;
+#[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
 pub use platform_mutex::{PlatformMutex, PlatformMutexGuard};

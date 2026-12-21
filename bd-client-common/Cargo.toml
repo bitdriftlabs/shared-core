@@ -9,7 +9,7 @@ version      = "1.0.0"
 doctest = false
 
 [features]
-test-support = ["dep:mockall"]
+test-support = ["dep:mockall", "dep:walkdir"]
 
 [dependencies]
 anyhow.workspace            = true
@@ -35,7 +35,7 @@ tempfile.workspace          = true
 thiserror.workspace         = true
 time.workspace              = true
 tokio                       = { workspace = true, features = ["fs", "io-util", "rt", "time"] }
-walkdir.workspace           = true
+walkdir                     = { workspace = true, optional = true }
 
 [dev-dependencies]
 bd-test-helpers.path        = "../bd-test-helpers"
@@ -45,3 +45,4 @@ static_assertions.workspace = true
 tempfile.workspace          = true
 tokio                       = { workspace = true, features = ["macros", "sync"] }
 uuid.workspace              = true
+walkdir.workspace           = true

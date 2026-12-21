@@ -47,6 +47,7 @@ uuid.workspace              = true
 
 [dev-dependencies]
 assert_matches.workspace  = true
+bd-client-common          = { path = "../bd-client-common", features = ["test-support"] }
 bd-test-helpers           = { path = "../bd-test-helpers", default-features = false }
 bd-test-helpers-core.path = "../bd-test-helpers-core"
 ctor.workspace            = true
