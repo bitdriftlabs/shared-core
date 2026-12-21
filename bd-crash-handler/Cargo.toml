@@ -31,7 +31,7 @@ flatbuffers.workspace       = true
 itertools.workspace         = true
 log.workspace               = true
 memmap2.workspace           = true
-notify.workspace            = true
+notify                      = { workspace = true, features = ["macos_kqueue"] }
 thiserror.workspace         = true
 time.workspace              = true
 tokio                       = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }

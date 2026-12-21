@@ -34,4 +34,7 @@ third-party = [
   { name = "rustls" },
   # Keep bd-profile's test-only profiling feature out of ordinary Cargo builds.
   { name = "tikv-jemalloc-sys" },
+  # notify's macos_kqueue feature is non-additive and overrides macos_fsevent; keep
+  # bd-crash-handler (macos_kqueue) and bd-runtime-config (macos_fsevent) separate.
+  { name = "notify" },
 ]

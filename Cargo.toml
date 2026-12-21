@@ -139,7 +139,7 @@ memmap2        = "0.9.12"
 mockall        = "0.15.0"
 nom            = "8.0.0"
 nom-language   = "0.1.0"
-notify         = "9.0.0"
+notify         = { version = "9.0.0", default-features = false }
 opentelemetry  = "0.33.1"
 
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
