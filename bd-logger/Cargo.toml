@@ -71,6 +71,7 @@ uuid.workspace               = true
 [dev-dependencies]
 assert_matches.workspace    = true
 bd-artifact-upload          = { path = "../bd-artifact-upload", features = ["mock"] }
+bd-client-common            = { path = "../bd-client-common", features = ["test-support"] }
 bd-grpc-codec.path          = "../bd-grpc-codec"
 bd-hyper-network            = { path = "../bd-hyper-network" }
 bd-noop-network             = { path = "../bd-noop-network" }

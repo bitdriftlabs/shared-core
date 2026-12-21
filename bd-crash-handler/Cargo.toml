@@ -40,6 +40,7 @@ uuid.workspace              = true
 [dev-dependencies]
 assert_matches.workspace  = true
 bd-artifact-upload        = { path = "../bd-artifact-upload", features = ["mock", "test-support"] }
+bd-client-common          = { path = "../bd-client-common", features = ["test-support"] }
 bd-proto-util.path        = "../bd-proto-util"
 bd-test-helpers           = { path = "../bd-test-helpers", default-features = false }
 bd-test-helpers-core.path = "../bd-test-helpers-core"

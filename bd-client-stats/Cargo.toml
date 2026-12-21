@@ -39,6 +39,7 @@ tokio                       = { workspace = true, features = ["macros", "sync", 
 
 [dev-dependencies]
 assert_matches.workspace  = true
+bd-client-common          = { path = "../bd-client-common", features = ["test-support"] }
 bd-log.path               = "../bd-log"
 bd-stats-common.path      = "../bd-stats-common"
 bd-test-helpers.path      = "../bd-test-helpers"
