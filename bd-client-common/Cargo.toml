@@ -8,6 +8,9 @@ version      = "1.0.0"
 [lib]
 doctest = false
 
+[features]
+test-support = ["dep:mockall"]
+
 [dependencies]
 anyhow.workspace            = true
 async-trait.workspace       = true
@@ -25,13 +28,13 @@ fs2.workspace               = true
 itertools.workspace         = true
 libc.workspace              = true
 log.workspace               = true
-mockall.workspace           = true
+mockall                     = { workspace = true, optional = true }
 parking_lot.workspace       = true
 protobuf.workspace          = true
 tempfile.workspace          = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["fs", "io-util", "rt", "time"] }
 walkdir.workspace           = true
 
 [dev-dependencies]
@@ -40,4 +43,5 @@ bd-test-helpers-core.path   = "../bd-test-helpers-core"
 ctor.workspace              = true
 static_assertions.workspace = true
 tempfile.workspace          = true
+tokio                       = { workspace = true, features = ["macros", "sync"] }
 uuid.workspace              = true

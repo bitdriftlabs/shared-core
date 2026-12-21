@@ -18,7 +18,7 @@ bd-time.path                = "../bd-time"
 bd-workspace-hack.workspace = true
 log.workspace               = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["macros", "time"] }
 
 [dev-dependencies]
 bd-test-helpers.path      = "../bd-test-helpers"
@@ -28,4 +28,5 @@ ctor.workspace            = true
 parking_lot.workspace     = true
 tempfile.workspace        = true
 time.workspace            = true
+tokio                     = { workspace = true, features = ["rt"] }
 tokio-test.workspace      = true

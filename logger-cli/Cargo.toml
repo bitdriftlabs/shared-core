@@ -23,7 +23,7 @@ bd-proto.path                = "../bd-proto"
 bd-runtime.workspace         = true
 bd-session.path              = "../bd-session"
 bd-session-replay.path       = "../bd-session-replay"
-bd-shutdown.path             = "../bd-shutdown"
+bd-shutdown                  = { path = "../bd-shutdown", features = ["signal"] }
 bd-test-helpers.path         = "../bd-test-helpers"
 bd-time.path                 = "../bd-time"
 bd-workspace-hack.workspace  = true
@@ -42,7 +42,7 @@ sha2.workspace               = true
 sqlx.workspace               = true
 tarpc.workspace              = true
 time.workspace               = true
-tokio.workspace              = true
+tokio                        = { workspace = true, features = ["fs", "io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace            = true
 tracing-subscriber.workspace = true
 uuid.workspace               = true
@@ -50,6 +50,7 @@ uuid.workspace               = true
 [dev-dependencies]
 protobuf.workspace = true
 tempfile.workspace = true
+tokio              = { workspace = true, features = ["test-util"] }
 
 [[bin]]
 name = "logger-mcp"

@@ -79,7 +79,7 @@ pub const HANDSHAKE_FLAG_RUNTIME_UP_TO_DATE: u32 = 0x2;
 
 // TODO(mattklein123): Move this trait and the client config code into its own crate to break a
 // a circular dependency.
-#[mockall::automock]
+#[cfg_attr(feature = "test-support", mockall::automock)]
 #[async_trait::async_trait]
 pub trait ClientConfigurationUpdate: Send + Sync {
   /// Attempts to load persisted config from disk if supported by the configuration type.

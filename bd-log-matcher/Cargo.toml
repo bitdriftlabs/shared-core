@@ -33,4 +33,3 @@ matches.workspace           = true
 ordered-float.workspace     = true
 pretty_assertions.workspace = true
 time.workspace              = true
-tokio.workspace             = true

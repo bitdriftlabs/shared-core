@@ -12,4 +12,3 @@ doctest = false
 bd-log-primitives.path      = "../bd-log-primitives"
 bd-proto.path               = "../bd-proto"
 bd-workspace-hack.workspace = true
-tokio.workspace             = true

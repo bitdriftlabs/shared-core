@@ -15,9 +15,10 @@ bd-workspace-hack.workspace = true
 jemalloc_pprof.workspace    = true
 log.workspace               = true
 tikv-jemalloc-ctl.workspace = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 flate2.workspace  = true
 tikv-jemallocator = { workspace = true, features = ["profiling"] }
+tokio             = { workspace = true, features = ["macros"] }
 tower.workspace   = true

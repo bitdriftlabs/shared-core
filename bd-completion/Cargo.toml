@@ -13,4 +13,4 @@ anyhow.workspace            = true
 bd-workspace-hack.workspace = true
 log.workspace               = true
 thiserror.workspace         = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["sync"] }

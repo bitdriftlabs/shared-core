@@ -61,6 +61,7 @@ use bd_runtime::runtime::{ConfigLoader, artifact_upload};
 use bd_shutdown::ComponentShutdown;
 use bd_stats_common::Counter as _;
 use bd_time::{OffsetDateTimeExt, TimeProvider};
+#[cfg(any(test, feature = "mock"))]
 use mockall::automock;
 use protobuf::Message as _;
 use std::collections::{HashMap, HashSet};
@@ -299,7 +300,7 @@ fn retained_persistence_error(error: anyhow::Error) -> EnqueueError {
   }
 }
 
-#[automock]
+#[cfg_attr(any(test, feature = "mock"), automock)]
 pub trait Client: Send + Sync {
   /// Revisions of the atomically published queue index, including commits awaiting durability.
   fn upload_queue_revision(&self) -> watch::Receiver<u64>;

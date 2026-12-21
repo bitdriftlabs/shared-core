@@ -22,10 +22,11 @@ serde.workspace             = true
 serde_yaml.workspace        = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
 bd-test-helpers           = { path = "../bd-test-helpers", default-features = false, features = ["runtime"] }
 bd-test-helpers-core.path = "../bd-test-helpers-core"
 ctor.workspace            = true
 tempfile.workspace        = true
+tokio                     = { workspace = true, features = ["macros", "time"] }

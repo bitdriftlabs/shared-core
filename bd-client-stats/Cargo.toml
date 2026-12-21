@@ -35,7 +35,7 @@ parking_lot.workspace       = true
 protobuf.workspace          = true
 sha2.workspace              = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
 assert_matches.workspace  = true
@@ -47,3 +47,4 @@ ctor.workspace            = true
 flate2                    = { workspace = true, default-features = false, features = ["zlib"] }
 futures-util.workspace    = true
 tempfile.workspace        = true
+tokio                     = { workspace = true, features = ["fs", "rt", "test-util"] }

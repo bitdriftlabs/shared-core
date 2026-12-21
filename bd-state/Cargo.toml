@@ -12,6 +12,7 @@ doctest = false
 rstest.workspace       = true
 rstest_reuse.workspace = true
 tempfile.workspace     = true
+tokio                  = { workspace = true, features = ["macros", "rt"] }
 
 [dependencies]
 ahash.workspace             = true
@@ -29,4 +30,4 @@ itertools.workspace         = true
 log.workspace               = true
 tempfile.workspace          = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["sync"] }

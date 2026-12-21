@@ -20,7 +20,7 @@ log.workspace               = true
 protobuf.workspace          = true
 thread_local.workspace      = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["macros", "sync"] }
 uuid.workspace              = true
 
 [dev-dependencies]
@@ -30,3 +30,4 @@ ctor.workspace              = true
 parking_lot.workspace       = true
 pretty_assertions.workspace = true
 tempfile.workspace          = true
+tokio                       = { workspace = true, features = ["rt"] }

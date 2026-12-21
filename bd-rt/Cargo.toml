@@ -11,4 +11,4 @@ doctest = false
 [dependencies]
 bd-workspace-hack.workspace = true
 log.workspace               = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["rt", "rt-multi-thread"] }

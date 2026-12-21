@@ -9,6 +9,7 @@ version      = "1.0.0"
 doctest = false
 
 [features]
+mock         = ["dep:mockall"]
 test-support = []
 
 [dependencies]
@@ -35,13 +36,13 @@ crc32fast.workspace         = true
 flatbuffers.workspace       = true
 flate2                      = { workspace = true, default-features = false, features = ["zlib"] }
 log.workspace               = true
-mockall.workspace           = true
+mockall                     = { workspace = true, optional = true }
 parking_lot.workspace       = true
 protobuf.workspace          = true
 sha2.workspace              = true
 thiserror.workspace         = true
 time.workspace              = true
-tokio.workspace             = true
+tokio                       = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 uuid.workspace              = true
 
 [dev-dependencies]
@@ -50,5 +51,7 @@ bd-test-helpers           = { path = "../bd-test-helpers", default-features = fa
 bd-test-helpers-core.path = "../bd-test-helpers-core"
 ctor.workspace            = true
 futures-util.workspace    = true
+mockall.workspace         = true
 rand.workspace            = true
 tempfile.workspace        = true
+tokio                     = { workspace = true, features = ["test-util"] }

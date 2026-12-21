@@ -14,12 +14,12 @@
 )]
 
 use std::sync::Arc;
-#[cfg(unix)]
+#[cfg(all(feature = "signal", unix))]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 // The real graceful shutdown function that listens for SIGTERM or SIGINT.
-#[cfg(unix)]
+#[cfg(all(feature = "signal", unix))]
 #[allow(clippy::unwrap_used)] // Server only
 pub async fn real_graceful_shutdown() {
   let mut sigterm_stream = signal(SignalKind::terminate()).unwrap();
@@ -33,7 +33,7 @@ pub async fn real_graceful_shutdown() {
   log::info!("received SIGTERM or SIGINT");
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "signal", windows))]
 pub async fn real_graceful_shutdown() {
   // Windows doesn't have signals, so we just wait for a ctrlc press.
   tokio::signal::ctrl_c().await.unwrap();
