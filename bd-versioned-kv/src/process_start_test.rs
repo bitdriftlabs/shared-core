@@ -254,7 +254,13 @@ async fn process_start_fits_in_a_journal_full_of_flags() -> anyhow::Result<()> {
     ..Default::default()
   };
   let mut store = setup.open_with(config.clone()).await?;
-  let value = make_string_value(&"x".repeat(100));
+  let (sid_written, _) = store
+    .insert(Scope::System, "sid".to_string(), make_string_value("s"))
+    .await?;
+  setup.clock.advance(10.seconds());
+  let flags_written = sid_written + 10_000_000;
+  // Flags smaller than the marker leave too little room for it, so admitting it rotates.
+  let value = make_string_value("x");
   for flag in 0 .. {
     match store
       .insert(
@@ -270,8 +276,14 @@ async fn process_start_fits_in_a_journal_full_of_flags() -> anyhow::Result<()> {
     }
   }
 
+  // History from the flags on is retained. The marker's rotation drops the flags from the live
+  // state first, but must still archive the journal that holds them.
+  let retention = setup.registry.create_handle().await;
+  retention.update_retention_micros(flags_written);
   store.start_process(ProcessStart { id: 1 }).await?;
   assert_eq!(store.persistence_mode(), PersistenceMode::Persistent);
+  let snapshots = std::fs::read_dir(setup.directory.path().join("snapshots"))?;
+  assert_eq!(snapshots.count(), 1);
   drop(store);
   let store = setup.open_with(config).await?;
   assert_eq!(store.get(Scope::FeatureFlagExposure, "f0"), None);

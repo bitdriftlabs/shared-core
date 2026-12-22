@@ -198,10 +198,6 @@ impl ScopedMaps {
       .chain(self.system.iter().map(|(k, v)| (Scope::System, k, v)))
   }
 
-  fn values(&self) -> impl Iterator<Item = &TimestampedValue> {
-    self.feature_flags.values().chain(self.system.values())
-  }
-
   /// Get a mutable entry for the given scope and key, allowing efficient insert/update operations.
   fn entry(
     &mut self,
@@ -857,8 +853,11 @@ impl PersistentStore {
         .map(|(frame_type, key, tv)| (frame_type, key.clone(), tv.value.clone(), tv.timestamp)),
     )?;
     // Compaction drops deleted and replaced entries, which may hold the newest timestamps. Keep
-    // later writes, and the next process-start marker, from sorting before them.
-    new_journal.raise_timestamp_floor(self.journal.last_timestamp());
+    // later writes, and the next process-start marker, from sorting before them. The old journal's
+    // newest timestamp also names its archive: `cached_map` may already lack the flags a process
+    // start dropped.
+    let rotation_timestamp = self.journal.last_timestamp();
+    new_journal.raise_timestamp_floor(rotation_timestamp);
 
     // Update buffer_size to reflect the new journal's size
     self.buffer_size = new_buffer_size;
@@ -868,13 +867,6 @@ impl PersistentStore {
     let old_journal_path = self
       .dir_path
       .join(format!("{}.jrn.{old_generation}", self.journal_name));
-
-    let rotation_timestamp = self
-      .cached_map
-      .values()
-      .map(|tv| tv.timestamp)
-      .max()
-      .unwrap_or(0);
 
     let snapshots_enabled = self.retention_registry.snapshots_enabled();
 
