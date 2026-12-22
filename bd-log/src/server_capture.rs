@@ -295,7 +295,8 @@ pub trait Policy: Debug + Send + Sync {
     FieldLimits::default()
   }
 
-  /// Resolve export routing and independent observation. Initial fields are collected lazily.
+  /// Resolve export routing and independent observation. Without root inputs, only the
+  /// observation plan is used. Initial fields are collected lazily.
   fn span_plan(&self, callsite: &str, root: Option<RootContext<'_>>) -> SpanPlan;
   /// Check workflow interest before evaluating fields or creating a standalone trace.
   fn unparented_span(&self, _: &str, _: &str, _: Option<&str>) -> UnparentedSpan {

@@ -354,13 +354,14 @@ fn plan_span(
   // Define how an early subtree release avoids duplicate export and handles a buffered parent
   // that may never export before allowing a child policy to acquire its own buffer.
   let inherit_parent = if_parent && (managed.is_some() || has_otel_parent);
+  let may_route = managed.is_none() && !legacy && !inherit_parent;
   let limits = OnceCell::new();
   let limits = || *limits.get_or_init(|| policy.field_limits());
   let root_scope = OnceCell::new();
   let root_scope_ref = || root_scope.get_or_init(|| make_observation_scope(attrs, None, limits()));
   let plan = policy.span_plan(
     metadata.name(),
-    (managed.is_none() && !legacy && !inherit_parent).then_some(RootContext {
+    may_route.then_some(RootContext {
       module: metadata.module_path(),
       local_default,
       has_otel_parent,
@@ -371,19 +372,23 @@ fn plan_span(
     && !metadata.fields().is_empty()
     && !inherit_parent
     && (local_default.is_some() || (!has_otel_parent && managed.is_none() && !legacy));
-  let managed = managed.or_else(|| match plan.route {
-    SpanRoute::Export => None,
-    SpanRoute::Disable => Some(ManagedSpan {
-      recording: false,
-      scope: None,
-      root: true,
-    }),
-    SpanRoute::Capture(scope) => Some(ManagedSpan {
-      recording: true,
-      scope: Some(scope),
-      root: true,
-    }),
-  });
+  let managed = if may_route {
+    match plan.route {
+      SpanRoute::Export => None,
+      SpanRoute::Disable => Some(ManagedSpan {
+        recording: false,
+        scope: None,
+        root: true,
+      }),
+      SpanRoute::Capture(scope) => Some(ManagedSpan {
+        recording: true,
+        scope: Some(scope),
+        root: true,
+      }),
+    }
+  } else {
+    managed
+  };
   let observation = plan
     .observations
     .as_deref()
@@ -476,11 +481,27 @@ where
       }
     });
     let otel_parent = parent.as_ref().and_then(OtelParent::resolve);
+    // A conditional root attaches the ambient direct OTel context after creation. Inherit
+    // its exporter, but not its routing or capture group.
+    let conditional_generation = self.exporters.as_ref().and_then(|_| {
+      if !attrs.is_root() || attrs.fields().field("bd_log.conditional").is_none() {
+        return None;
+      }
+      let ambient = ctx.lookup_current()?;
+      if !otel::is_direct_otel_target(ambient.metadata()) {
+        return None;
+      }
+      let extensions = ambient.extensions();
+      let state = extensions.get::<OtelSpanState>()?;
+      extensions
+        .get::<SpanRouteMarker<Marker>>()
+        .map(|_| state.generation.clone())
+    });
     // Keep a trace's callbacks and buffered children on the provider that started it.
     // Only a new trace chooses the current exporter generation.
     let generation = self.exporters.as_ref().and_then(|exporters| {
       otel_parent.as_ref().map_or_else(
-        || exporters.current(),
+        || conditional_generation.or_else(|| exporters.current()),
         |parent| Some(parent.generation.clone()),
       )
     });
@@ -1013,23 +1034,26 @@ impl SwapLogger {
 
   // Flush and stop the OTEL exporter if one was installed.
   pub fn shutdown() -> anyhow::Result<()> {
-    let (provider, policy) = {
+    let (generations, policy) = {
       let mut state = Self::get().state.lock().unwrap();
-      let provider = state
+      let generations = state
         .exporters
         .as_ref()
-        .and_then(|exporters| exporters.replace(None));
-      (provider, state.server_policy.take())
+        .map_or_else(Vec::new, |exporters| exporters.detach_live());
+      (generations, state.server_policy.take())
     };
     if let Some(policy) = policy {
       policy.shutdown();
     }
 
-    if let Some(provider) = provider {
-      provider.provider().shutdown()?;
+    // Shutdown can block while the processors drain. Try every provider even if one fails.
+    let mut first_error = None;
+    for generation in generations {
+      if let Err(error) = generation.shutdown() {
+        first_error.get_or_insert(error);
+      }
     }
-
-    Ok(())
+    first_error.map_or(Ok(()), Err)
   }
 
   fn update_log_max_level(filter_rules: &str) {

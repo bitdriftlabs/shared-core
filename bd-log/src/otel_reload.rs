@@ -12,6 +12,7 @@ use crate::conditional_export::{ExportControl, ExportControlledSpan};
 use crate::otel::OtelLayer;
 use opentelemetry::trace::{SpanBuilder, Tracer};
 use opentelemetry::{Context, KeyValue, Value};
+use opentelemetry_sdk::error::OTelSdkError;
 use opentelemetry_sdk::trace::{SdkTracerProvider, Span as SdkSpan};
 use parking_lot::RwLock;
 use std::borrow::Cow;
@@ -59,6 +60,21 @@ impl Exporters {
   pub fn current(&self) -> Option<Arc<Generation>> {
     self.current.read().clone()
   }
+
+  /// Disable the current exporter and pin every generation still in use for shutdown.
+  /// Keep the weak registry intact: closing a lazy span may still need to resolve its builder.
+  /// The logger serializes this with exporter replacement.
+  pub(crate) fn detach_live(&self) -> Vec<Arc<Generation>> {
+    let current = self.current.write().take();
+    let live = self
+      .generations
+      .read()
+      .values()
+      .filter_map(Weak::upgrade)
+      .collect();
+    drop(current);
+    live
+  }
 }
 
 impl Generation {
@@ -72,6 +88,13 @@ impl Generation {
 
   pub fn provider(&self) -> &SdkTracerProvider {
     &self.sink().provider
+  }
+
+  pub(crate) fn shutdown(&self) -> anyhow::Result<()> {
+    match self.provider().shutdown() {
+      Ok(()) | Err(OTelSdkError::AlreadyShutdown) => Ok(()),
+      Err(error) => Err(error.into()),
+    }
   }
 
   pub fn building(&self, build: impl FnOnce()) {
