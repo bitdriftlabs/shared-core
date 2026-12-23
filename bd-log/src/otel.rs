@@ -323,11 +323,22 @@ pub fn if_parent_span_parent(
           .find(|span| is_direct_otel_target(span.metadata()))
       });
     if let Some(parent) = &parent
-      && parent
-        .extensions()
-        .get::<OtelSpanState>()
-        .and_then(|state| state.managed.as_ref())
-        .is_none_or(crate::ManagedSpan::allows_child)
+      && parent.extensions().get::<OtelSpanState>().map_or_else(
+        // Local and fixture spans can lack exporter state. Once an exporter is installed,
+        // a pre-install span is not an admitted parent and must take the policy preflight.
+        || {
+          dispatch
+            .downcast_ref::<Exporters>()
+            .and_then(Exporters::current)
+            .is_none()
+        },
+        |state| {
+          state
+            .managed
+            .as_ref()
+            .is_none_or(crate::ManagedSpan::allows_child)
+        },
+      )
     {
       return Some(Some(parent.id()));
     }

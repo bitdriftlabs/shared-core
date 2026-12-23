@@ -157,6 +157,36 @@ fn exporter_replacement_keeps_live_and_lazy_span_ownership() {
 }
 
 #[test]
+fn pre_install_parent_does_not_bypass_child_preflight() {
+  let exporter = TestExporter::default();
+  let sink = sink(SimpleSpanProcessor::new(exporter.clone()));
+  sink
+    .control
+    .set_server_policy(Arc::new(ProbePolicy::default()));
+  let exporters = Arc::new(Exporters::default());
+  let (layers, _) = ReloadableLayerStack::new(Vec::new(), exporters.clone());
+  tracing::subscriber::with_default(Registry::default().with(layers), || {
+    let parent = crate::otel_info_span!("pre-install");
+    parent.in_scope(|| {
+      assert!(!crate::otel_info_span_if_parent!("local-child").is_disabled());
+      exporters.replace(Some(sink));
+
+      let evaluated = std::cell::Cell::new(false);
+      let child = crate::otel_info_span_if_parent!(
+        "skipped-child",
+        value = {
+          evaluated.set(true);
+          42
+        }
+      );
+      assert!(child.is_disabled());
+      assert!(!evaluated.get());
+    });
+  });
+  assert_eq!(exporter.exported_spans(), []);
+}
+
+#[test]
 fn shutdown_drains_current_and_retired_generations() {
   fn batch(exporter: TestExporter) -> BatchSpanProcessor {
     BatchSpanProcessor::builder(exporter)

@@ -116,6 +116,8 @@ impl Drop for Generation {
     }
     // The final span of a retired generation may close on a Tokio worker. Draining a batch
     // processor is blocking; don't wait on that worker (especially on a current-thread runtime).
+    // TODO: Once the last span closes, this drain is best effort and logger shutdown does not
+    // join it. Track and await these drains if live exporter replacement becomes routine.
     if let Some(sink) = self.sink.take()
       && let Some(runtime) = sink.runtime.clone()
     {
