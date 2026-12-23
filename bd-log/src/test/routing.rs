@@ -18,6 +18,7 @@ use crate::conditional_export::{
   ExportControlledSpan,
   WeakCaptureGroup,
 };
+use crate::server_capture::{Policy, RootContext, SpanPlan, SpanRoute, UnparentedSpan};
 use crate::{LogConfig, RegistryLayer, SwapLogger, otel};
 use opentelemetry::trace::{SpanBuilder, Tracer};
 use opentelemetry::{Context as OtelContext, KeyValue, Value};
@@ -58,11 +59,13 @@ pub fn initialize() {
       .with_location(false)
       .with_threads(false)
       .with_target(false);
+    let control = ExportControl::default();
+    control.set_server_policy(Arc::new(CapturePolicy));
     let layers: Vec<RegistryLayer> = vec![
       crate::build_output_layer(&config),
       Box::new(CaptureLayer {
         inner: crate::box_direct_otel_layer(layer),
-        control: ExportControl::default(),
+        control,
       }),
     ];
     Registry::default()
@@ -75,6 +78,30 @@ pub fn initialize() {
       .expect("test logging must be initialized before installing another global subscriber");
     SwapLogger::update_log_max_level(&config.log_filter);
   });
+}
+
+#[derive(Debug)]
+struct CapturePolicy;
+
+impl Policy for CapturePolicy {
+  fn span_plan(&self, _: &str, _: Option<RootContext<'_>>) -> SpanPlan {
+    SpanPlan {
+      route: SpanRoute::Export,
+      observations: None,
+      scope_fields: None,
+    }
+  }
+
+  fn unparented_span(&self, _: &str, _: &str, _: Option<&str>) -> UnparentedSpan {
+    if CURRENT_CAPTURE
+      .try_with(|work| work.0.0.default_off_roots)
+      .unwrap_or_default()
+    {
+      UnparentedSpan::StartRoot
+    } else {
+      UnparentedSpan::Skip
+    }
+  }
 }
 
 //

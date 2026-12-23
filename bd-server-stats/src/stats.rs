@@ -13,7 +13,7 @@ use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use parking_lot::Mutex;
 use prometheus::core::Collector as PromCollector;
-use prometheus::proto::MetricFamily;
+use prometheus::proto::{MetricFamily, MetricType};
 use prometheus::{
   Counter,
   CounterVec,
@@ -38,7 +38,8 @@ use prometheus::{
   register_int_gauge_vec_with_registry,
   register_int_gauge_with_registry,
 };
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -665,6 +666,25 @@ impl Scope {
 pub trait GatherMetrics: Send + Sync {
   // Gather all metrics from the source.
   fn gather(&self) -> Vec<MetricFamily>;
+
+  /// A family from this source was omitted because its name or one of its samples is in use.
+  fn on_name_conflict(&self, _name: &str) {}
+}
+
+fn exposition_names(family: &MetricFamily) -> impl Iterator<Item = Cow<'_, str>> {
+  // The text encoder writes these samples in addition to the family metadata. Reserving just
+  // family names would let a later counter collide with e.g. a built-in histogram's count.
+  let suffixes: &[&str] = match family.get_field_type() {
+    MetricType::HISTOGRAM => &["_bucket", "_sum", "_count"],
+    MetricType::SUMMARY => &["_sum", "_count"],
+    _ => &[],
+  };
+  let name = family.name();
+  std::iter::once(Cow::Borrowed(name)).chain(
+    suffixes
+      .iter()
+      .map(move |suffix| Cow::Owned(format!("{name}{suffix}"))),
+  )
 }
 
 //
@@ -782,8 +802,8 @@ impl Collector {
       .push(Box::new(callback));
   }
 
-  // Chain a collector into this collector. The passed collector with be gathered and concatenated
-  // to this collector during output.
+  /// Add a source to the same scrape. The host registry and earlier sources keep ownership of
+  /// their names; conflicting families from this source are omitted, not merged.
   pub fn chain(&self, collector: Arc<dyn GatherMetrics>) {
     self.inner.chained_collectors.lock().push(collector);
   }
@@ -794,12 +814,25 @@ impl Collector {
       callback();
     }
 
-    // Note: This code makes no attempt to check whether chained collectors have overlapping (same
-    // name metric families). This is guaranteed in the current codebase but is admittedly fragile.
     let mut output = self.inner.registry.gather();
-    for collector in &*self.inner.chained_collectors.lock() {
-      output.append(&mut collector.gather());
+    let collectors = self.inner.chained_collectors.lock().clone();
+    if collectors.is_empty() {
+      return output;
     }
+
+    let mut names: HashSet<_> = output.iter().flat_map(exposition_names).collect();
+    let mut accepted = Vec::new();
+    for collector in collectors {
+      for family in collector.gather() {
+        if exposition_names(&family).any(|name| names.contains(&name)) {
+          collector.on_name_conflict(family.name());
+        } else {
+          names.extend(exposition_names(&family).map(|name| Cow::Owned(name.into_owned())));
+          accepted.push(family);
+        }
+      }
+    }
+    output.extend(accepted);
     output
   }
 }

@@ -8,6 +8,106 @@ use super::*;
 use crate::test::util::stats::Helper;
 use prometheus::labels;
 
+struct TestSource {
+  families: Vec<MetricFamily>,
+  conflicts: Mutex<Vec<String>>,
+}
+
+impl TestSource {
+  fn new(families: &[(&str, MetricType)]) -> Arc<Self> {
+    Arc::new(Self {
+      families: families
+        .iter()
+        .map(|(name, kind)| {
+          let mut family = MetricFamily::new();
+          family.set_name((*name).to_owned());
+          family.set_field_type(*kind);
+          family
+        })
+        .collect(),
+      conflicts: Mutex::default(),
+    })
+  }
+}
+
+impl GatherMetrics for TestSource {
+  fn gather(&self) -> Vec<MetricFamily> {
+    self.families.clone()
+  }
+
+  fn on_name_conflict(&self, name: &str) {
+    self.conflicts.lock().push(name.to_owned());
+  }
+}
+
+#[test]
+fn chained_metric_collisions_keep_host_and_earlier_families() {
+  let collector = Collector::default();
+  collector.scope("host").counter("requests").inc();
+  let first = TestSource::new(&[
+    ("host:requests", MetricType::GAUGE),
+    ("shared", MetricType::COUNTER),
+    ("first_unique", MetricType::GAUGE),
+  ]);
+  let second = TestSource::new(&[
+    ("shared", MetricType::GAUGE),
+    ("second_unique", MetricType::COUNTER),
+  ]);
+  collector.chain(first.clone());
+  collector.chain(second.clone());
+
+  let families: Vec<_> = collector
+    .gather()
+    .into_iter()
+    .filter(|family| {
+      matches!(
+        family.name(),
+        "host:requests" | "shared" | "first_unique" | "second_unique"
+      )
+    })
+    .map(|family| (family.name().to_owned(), family.get_field_type()))
+    .collect();
+  assert_eq!(
+    families,
+    [
+      ("host:requests".to_owned(), MetricType::COUNTER),
+      ("shared".to_owned(), MetricType::COUNTER),
+      ("first_unique".to_owned(), MetricType::GAUGE),
+      ("second_unique".to_owned(), MetricType::COUNTER),
+    ]
+  );
+  assert_eq!(*first.conflicts.lock(), ["host:requests"]);
+  assert_eq!(*second.conflicts.lock(), ["shared"]);
+}
+
+#[test]
+fn chained_metric_sample_names_conflict_in_either_order() {
+  for (kind, sample) in [
+    (MetricType::HISTOGRAM, "latency_bucket"),
+    (MetricType::HISTOGRAM, "latency_sum"),
+    (MetricType::HISTOGRAM, "latency_count"),
+    (MetricType::SUMMARY, "latency_sum"),
+    (MetricType::SUMMARY, "latency_count"),
+  ] {
+    for ((keep, keep_kind), (omit, omit_kind)) in [
+      (("latency", kind), (sample, MetricType::COUNTER)),
+      ((sample, MetricType::COUNTER), ("latency", kind)),
+    ] {
+      let collector = Collector::default();
+      let first = TestSource::new(&[(keep, keep_kind)]);
+      let second = TestSource::new(&[(omit, omit_kind), ("unrelated", MetricType::COUNTER)]);
+      collector.chain(first.clone());
+      collector.chain(second.clone());
+      let families = collector.gather();
+      assert!(families.iter().any(|family| family.name() == keep));
+      assert!(families.iter().any(|family| family.name() == "unrelated"));
+      assert!(!families.iter().any(|family| family.name() == omit));
+      assert_eq!(*first.conflicts.lock(), [] as [String; 0]);
+      assert_eq!(*second.conflicts.lock(), [omit]);
+    }
+  }
+}
+
 #[test]
 fn float_counter_records_fractional_values() {
   let helper = Helper::new();

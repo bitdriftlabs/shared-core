@@ -141,10 +141,13 @@ fn two_stage_init_still_exports_direct_otel_spans() {
 fn shared_target_routing_only_forwards_matching_targets() {
   let direct_capture = TargetCaptureLayer::default();
   let non_direct_capture = TargetCaptureLayer::default();
-  let (layers, _) = crate::ReloadableLayerStack::new(vec![
-    crate::box_direct_otel_layer(direct_capture.clone()),
-    crate::box_non_direct_otel_layer(non_direct_capture.clone()),
-  ]);
+  let (layers, _) = crate::ReloadableLayerStack::new(
+    vec![
+      crate::box_direct_otel_layer(direct_capture.clone()),
+      crate::box_non_direct_otel_layer(non_direct_capture.clone()),
+    ],
+    std::sync::Arc::default(),
+  );
   let subscriber = Registry::default().with(layers);
 
   tracing::subscriber::with_default(subscriber, || {
@@ -210,35 +213,6 @@ fn conditional_otel_span_creates_child_for_direct_otel_parent() {
 
   assert!(spans.iter().any(|span| span.name == "direct_parent"));
   assert!(spans.iter().any(|span| span.name == "direct_child"));
-}
-
-#[tokio::test]
-async fn conditional_otel_instrument_only_creates_span_for_direct_otel_parent() {
-  fn instrumented_work() -> impl Future<Output = ()> {
-    std::future::ready(())
-  }
-
-  let capture = TraceCapture::new();
-  capture
-    .scope(async {
-      crate::otel_instrument_if_parent!(
-        instrumented_work(),
-        tracing::Level::INFO,
-        "without_parent"
-      )
-      .await;
-
-      let parent = crate::otel_info_span!("direct_parent");
-      let _parent_entered = parent.enter();
-      crate::otel_instrument_if_parent!(instrumented_work(), tracing::Level::INFO, "with_parent")
-        .await;
-    })
-    .await;
-  let spans = capture.finish();
-
-  assert!(spans.iter().any(|span| span.name == "direct_parent"));
-  assert!(spans.iter().any(|span| span.name == "with_parent"));
-  assert!(!spans.iter().any(|span| span.name == "without_parent"));
 }
 
 #[test]

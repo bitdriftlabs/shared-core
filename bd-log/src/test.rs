@@ -157,6 +157,7 @@ struct CaptureInner {
   provider: SdkTracerProvider,
   tracer: SdkTracer,
   control: ExportControl,
+  default_off_roots: bool,
   state: Mutex<CaptureState>,
 }
 
@@ -301,6 +302,7 @@ impl TraceCaptureHandle {
 pub struct TraceCaptureBuilder {
   max_attributes: u32,
   batch: Option<BatchConfig>,
+  default_off_roots: bool,
   exporter: TestExporter,
 }
 
@@ -309,12 +311,19 @@ impl Default for TraceCaptureBuilder {
     Self {
       max_attributes: 16,
       batch: None,
+      default_off_roots: false,
       exporter: TestExporter::default(),
     }
   }
 }
 
 impl TraceCaptureBuilder {
+  /// Opt in to normally disabled root call sites for trace attribute and lifecycle tests.
+  pub fn default_off_roots(mut self, enabled: bool) -> Self {
+    self.default_off_roots = enabled;
+    self
+  }
+
   pub fn max_attributes(mut self, limit: u32) -> Self {
     self.max_attributes = limit;
     self
@@ -374,6 +383,7 @@ impl TraceCaptureBuilder {
         provider,
         tracer,
         control,
+        default_off_roots: self.default_off_roots,
         exporter: self.exporter,
         state: Mutex::default(),
       })),
@@ -391,4 +401,33 @@ pub fn capture_traces<F: Future>(future: F) -> (Vec<SpanData>, F::Output) {
   let result = capture.in_scope(|| runtime.block_on(capture.scope(future)));
   capture.in_scope(|| drop(runtime));
   (capture.finish(), result)
+}
+
+/// Run a logging pipeline against a private subscriber. The closure must finish its traced work
+/// before returning; this helper drains the real configured sink without changing global logging.
+pub fn with_log_config<R>(
+  config: &crate::LogConfig,
+  work: impl FnOnce() -> R,
+) -> anyhow::Result<R> {
+  use tracing_subscriber::layer::SubscriberExt as _;
+
+  let exporters = Arc::new(crate::Exporters::default());
+  exporters.replace(crate::build_exporter(config)?);
+  let (layers, _) =
+    crate::ReloadableLayerStack::new(crate::build_console_layers(config), exporters.clone());
+  let filter = tracing_subscriber::EnvFilter::new(crate::otel::global_filter_rules(
+    &config.log_filter,
+    crate::direct_otel_output_enabled(config),
+  ));
+  let subscriber = tracing_subscriber::Registry::default()
+    .with(layers)
+    .with(filter);
+  let result = tracing::subscriber::with_default(subscriber, work);
+  if let Some(policy) = &config.server_policy {
+    policy.shutdown();
+  }
+  if let Some(exporter) = exporters.replace(None) {
+    exporter.provider().shutdown()?;
+  }
+  Ok(result)
 }
