@@ -24,6 +24,7 @@ use bd_time::TestTimeProvider;
 use flate2::read::ZlibDecoder;
 use std::io::{self, Read as _};
 use std::path::Path;
+use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use time::OffsetDateTime;
@@ -537,7 +538,7 @@ async fn cancelled_staging_retains_real_admission_ownership_through_fragment_and
   );
   // The staging worker is gone; only the request being persisted can own this permit.
   {
-    let mut lease = Box::pin(store.upload_lease());
+    let mut lease = pin!(store.upload_lease());
     assert!(futures_util::poll!(lease.as_mut()).is_pending());
   }
   let mut cleanup = Box::pin(store.cleanup_all());
