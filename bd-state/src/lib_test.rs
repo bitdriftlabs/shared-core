@@ -1047,3 +1047,166 @@ async fn last_change_micros_never_decreases() {
   // last_change_micros must not go backward.
   assert_eq!(store.last_change_micros(), after_t2);
 }
+
+struct ProcessStartSetup {
+  state_dir: TempDir,
+  _runtime_dir: TempDir,
+  runtime_loader: Arc<bd_runtime::runtime::ConfigLoader>,
+  time_provider: Arc<bd_time::TestTimeProvider>,
+}
+
+impl ProcessStartSetup {
+  async fn new(marker_enabled: Option<bool>) -> Self {
+    let runtime_dir = tempfile::tempdir().unwrap();
+    let runtime_loader = bd_runtime::runtime::ConfigLoader::new(runtime_dir.path());
+    if let Some(enabled) = marker_enabled {
+      runtime_loader
+        .update_snapshot(bd_proto::protos::client::api::RuntimeUpdate {
+          version_nonce: "process-start".to_string(),
+          runtime: Some(bd_proto::protos::client::runtime::Runtime {
+            values: [(
+              "state.process_start_marker_enabled".to_string(),
+              bd_proto::protos::client::runtime::runtime::Value {
+                type_: Some(
+                  bd_proto::protos::client::runtime::runtime::value::Type::BoolValue(enabled),
+                ),
+                ..Default::default()
+              },
+            )]
+            .into(),
+            ..Default::default()
+          })
+          .into(),
+          ..Default::default()
+        })
+        .await
+        .unwrap();
+    } else {
+      runtime_loader.try_load_persisted_config().await;
+    }
+    Self {
+      state_dir: tempfile::tempdir().unwrap(),
+      _runtime_dir: runtime_dir,
+      runtime_loader,
+      time_provider: Arc::new(bd_time::TestTimeProvider::new(
+        datetime!(2024-01-01 00:00:00 UTC),
+      )),
+    }
+  }
+
+  async fn launch(&self, id: u128) -> crate::StoreInitWithFallbackResult {
+    let result = Store::from_runtime(
+      self.state_dir.path(),
+      self.time_provider.clone(),
+      &self.runtime_loader,
+      &Collector::default().scope("test"),
+      crate::ProcessStart { id },
+    )
+    .await;
+    assert!(!result.fallback_occurred);
+    result
+  }
+
+  fn journal(&self) -> Vec<bd_versioned_kv::DecodedStateChange> {
+    let path = std::fs::read_dir(self.state_dir.path())
+      .unwrap()
+      .map(|entry| entry.unwrap().path())
+      .find(|path| {
+        path
+          .file_name()
+          .is_some_and(|name| name.to_string_lossy().starts_with("state.jrn."))
+      })
+      .unwrap();
+    bd_versioned_kv::decode_journal(&std::fs::read(path).unwrap()).unwrap()
+  }
+}
+
+async fn first_launch_state(setup: &ProcessStartSetup) {
+  let store = setup.launch(1).await.store;
+  // A launch without flags to drop does not report a change.
+  assert_eq!(store.last_change_micros(), 0);
+  store
+    .insert(
+      Scope::System,
+      SYSTEM_SESSION_ID_KEY.to_string(),
+      crate::string_value("session"),
+    )
+    .await
+    .unwrap();
+  for flag in ["a", "b", "c"] {
+    store
+      .insert(
+        Scope::FeatureFlagExposure,
+        flag.to_string(),
+        crate::string_value("old"),
+      )
+      .await
+      .unwrap();
+  }
+}
+
+#[tokio::test]
+async fn process_start_marker_replaces_flag_deletions() {
+  // The marker is on by default.
+  let setup = ProcessStartSetup::new(None).await;
+  first_launch_state(&setup).await;
+  let changes_before = setup.journal().len();
+
+  let result = setup.launch(0xabc).await;
+  assert_eq!(
+    result
+      .previous_state
+      .get(Scope::FeatureFlagExposure, "a")
+      .map(|entry| &entry.value),
+    Some(&crate::string_value("old"))
+  );
+  let store = result.store;
+  assert!(store.last_change_micros() > 0);
+  {
+    let reader = store.read().await;
+    assert_eq!(reader.get(Scope::FeatureFlagExposure, "a"), None);
+    assert_eq!(
+      reader.get(Scope::System, SYSTEM_SESSION_ID_KEY),
+      Some(&crate::string_value("session"))
+    );
+  }
+
+  // The reset is one appended marker, not a deletion per flag.
+  let journal = setup.journal();
+  assert_eq!(journal.len(), changes_before + 1);
+  let marker = journal.last().unwrap();
+  assert!(crate::ProcessStart::is_reserved(marker.scope, &marker.key));
+  assert_eq!(marker.value, crate::string_value(format!("{:032x}", 0xabc)));
+
+  // The marker cannot be overwritten or cleared through the store.
+  assert!(
+    store
+      .insert(Scope::System, "ps".to_string(), crate::string_value("x"))
+      .await
+      .is_err()
+  );
+  store.clear(Scope::System).await.unwrap();
+  assert!(store.read().await.get(Scope::System, "ps").is_some());
+}
+
+#[tokio::test]
+async fn process_start_marker_disabled_deletes_each_flag() {
+  let setup = ProcessStartSetup::new(Some(false)).await;
+  first_launch_state(&setup).await;
+  let changes_before = setup.journal().len();
+
+  let result = setup.launch(0xabc).await;
+  assert_eq!(
+    result
+      .store
+      .read()
+      .await
+      .get(Scope::FeatureFlagExposure, "a"),
+    None
+  );
+  let reset = &setup.journal()[changes_before ..];
+  assert_eq!(reset.len(), 3);
+  assert!(reset.iter().all(|change| {
+    change.scope == Scope::FeatureFlagExposure && change.value.value_type.is_none()
+  }));
+}

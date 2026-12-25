@@ -1223,6 +1223,17 @@ pub mod state {
   // not uploaded alongside log uploads. Defaults to false as a safe rollout mechanism.
   bool_feature_flag!(StateUploadEnabled, "state.upload_enabled", false);
 
+  // Controls how a persistent state store resets feature flag exposures at process start. When
+  // true, startup appends one `System/ps` entry holding a fresh launch ID, and readers drop the
+  // previous process's flags when they replay it. When false, startup writes one deletion per
+  // flag. The store reads the value cached from the previous run's runtime configuration, so a
+  // change takes effect on the launch after the SDK receives it.
+  bool_feature_flag!(
+    ProcessStartMarkerEnabled,
+    "state.process_start_marker_enabled",
+    true
+  );
+
   // Controls the maximum number of snapshots to retain for persistent state.
   // Snapshots will generally be cleaned up based on the retention window dictated by the active
   // retention handles, but this flag places an upper limit on the number of snapshots retained. The

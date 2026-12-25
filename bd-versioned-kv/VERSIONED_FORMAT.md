@@ -113,6 +113,12 @@ Fields:
 - Timestamps are monotonically non-decreasing, not strictly increasing
 - If the system clock doesn't advance between writes, multiple entries may share the same timestamp
 - This is expected behavior and ensures proper ordering without clock skew
+- The floor for the next write is the largest timestamp the journal has assigned (including one a
+  failed insert claimed) or loaded, or the clock reading when an empty journal was created. A
+  rotation carries it into the new journal, because compaction can drop the entries that hold it;
+  a reopen takes the largest timestamp in the file, which need not be the last
+- The process-start marker is the one exception: its timestamp is strictly greater than that floor
+  (see [Process-Start Marker](#process-start-marker))
 
 **Type Flexibility**: The `StateValue` message supports multiple value types:
 - Primitives: strings, integers, doubles, booleans
@@ -382,6 +388,25 @@ The generation-based rotation process is designed to be resilient:
 - Compression errors during async compression phase
 
 **Key Design Feature**: The rotation switches journals in-memory without file renames, making the critical transition atomic from the application's perspective. Old generation files remain at their original paths until successfully archived.
+
+### Process-Start Marker
+
+`System/ps` is reserved. `VersionedKVStore::start_process` appends it at each launch with a fresh
+launch ID (32 lowercase hex digits) as its value; ordinary writes reject the key and `clear` skips
+it. Replay treats every `System/ps` entry as a reset: it drops the `FeatureFlagExposure` entries
+replayed so far whose timestamp is earlier than the marker's. Other scopes, including the session
+ID, are untouched. Flags at or after the marker's timestamp belong to the new launch and are kept
+wherever they sit in the journal, so a marker copied by compaction replays harmlessly.
+
+The marker's timestamp is `max(now, floor + 1)`, so every write the previous process left live is
+earlier than it, even with a frozen or regressed clock. Two limits remain. After a reopen the floor
+is the largest timestamp in the active journal, so if the clock has also gone backwards, a deletion
+compacted away before the restart can be newer than the marker. And while the clock is behind the
+marker, state writes are clamped to it while logs keep wall-clock times, so joining logs to state by
+time misattributes them.
+
+Turning off the `state.process_start_marker_enabled` runtime flag (on by default) switches a process
+start back to one tombstone per flag.
 
 ## Recovery and Audit
 
