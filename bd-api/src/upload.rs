@@ -200,7 +200,7 @@ impl StateTracker {
       .ok_or_else(|| anyhow!("Upload intent state for uuid {uuid:?} was inconsistent"))?
       .send(IntentResponse {
         uuid: uuid.to_string(),
-        decision: decision.map_or_else(|| IntentDecision::Drop, Into::into),
+        decision: decision.map_or(IntentDecision::Drop, Into::into),
       });
 
     Ok(())

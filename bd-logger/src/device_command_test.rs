@@ -91,6 +91,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::future::{Future, pending, poll_fn};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::Poll;
@@ -1144,8 +1145,7 @@ async fn direct_command_admission_resumes_only_after_local_capacity_deadline() {
   replaced.command_id = Uuid::new_v4().to_string().into();
   dispatcher.dispatch_configuration(vec![replaced]);
   hooks.sleep_started.notified().await;
-  let pending =
-    poll_fn(|context| Poll::Ready(Box::pin(logs.next_batch(64)).as_mut().poll(context))).await;
+  let pending = poll_fn(|context| Poll::Ready(pin!(logs.next_batch(64)).poll(context))).await;
   assert!(pending.is_pending());
   dispatcher.dispatch_configuration(vec![command.clone()]);
   hooks.sleep_started.notified().await;
