@@ -29,6 +29,7 @@ use bd_versioned_kv::{DataLoss, ScopedMaps, StateValue};
 pub use bd_versioned_kv::{
   PersistenceMode,
   PersistentStoreConfig,
+  ProcessStart,
   RetentionHandle,
   RetentionRegistry,
   Scope,
@@ -336,6 +337,28 @@ impl Store {
     runtime_loader: &ConfigLoader,
     stats: &bd_client_stats_store::Scope,
   ) -> anyhow::Result<StoreInitResult> {
+    Self::persistent_with_reset(
+      directory,
+      config,
+      time_provider,
+      runtime_loader,
+      stats,
+      None,
+    )
+    .await
+  }
+
+  /// Opens a persistent store and resets feature flags for the new process. With
+  /// `process_start`, the reset is one `System/ps` journal entry; without it, one deletion per
+  /// flag.
+  async fn persistent_with_reset(
+    directory: &Path,
+    config: PersistentStoreConfig,
+    time_provider: Arc<dyn TimeProvider>,
+    runtime_loader: &ConfigLoader,
+    stats: &bd_client_stats_store::Scope,
+    process_start: Option<ProcessStart>,
+  ) -> anyhow::Result<StoreInitResult> {
     std::fs::create_dir_all(directory)?;
 
     let retention_registry = Arc::new(RetentionRegistry::new(
@@ -361,9 +384,7 @@ impl Store {
 
     // Clear ephemeral scopes so the current process starts with fresh state.
     // Users must re-set feature flags on each process start.
-
-    // Ignore errors during clearing - we'll proceed with whatever state we have.
-    let _ = store.clear(Scope::FeatureFlagExposure).await;
+    store.reset_feature_flags(process_start).await;
 
     Ok(StoreInitResult {
       store,
@@ -392,15 +413,25 @@ impl Store {
     runtime_loader: &ConfigLoader,
     stats: &bd_client_stats_store::Scope,
   ) -> StoreInitWithFallbackResult {
-    match Self::persistent(
+    let result = Self::persistent(
       directory,
       config,
       time_provider.clone(),
       runtime_loader,
       stats,
     )
-    .await
-    {
+    .await;
+    Self::or_in_memory(result, time_provider, runtime_loader, stats)
+  }
+
+  /// Falls back to an in-memory store when opening the persistent store failed.
+  fn or_in_memory(
+    result: anyhow::Result<StoreInitResult>,
+    time_provider: Arc<dyn TimeProvider>,
+    runtime_loader: &ConfigLoader,
+    stats: &bd_client_stats_store::Scope,
+  ) -> StoreInitWithFallbackResult {
+    match result {
       Ok(result) => StoreInitWithFallbackResult {
         store: result.store,
         data_loss: Some(result.data_loss),
@@ -467,6 +498,8 @@ impl Store {
   /// - `state.initial_buffer_size_bytes`: Initial buffer size for persistent storage
   /// - `state.max_capacity_bytes`: Max capacity (file size for persistent, entry count for
   ///   in-memory)
+  /// - `state.process_start_marker_enabled`: Whether a persistent store resets feature flags with
+  ///   one `System/ps` entry holding `process_start`'s launch ID instead of one deletion per flag
   ///
   /// When persistent storage is enabled, it will automatically fall back to in-memory storage
   /// if initialization fails.
@@ -477,11 +510,13 @@ impl Store {
   /// * `time_provider` - Time provider for timestamps
   /// * `runtime_loader` - Runtime configuration loader
   /// * `stats` - Stats scope for metrics
+  /// * `process_start` - A fresh launch ID for this process, used only when the marker is enabled
   pub async fn from_runtime(
     directory: &Path,
     time_provider: Arc<dyn TimeProvider>,
     runtime_loader: &ConfigLoader,
     stats: &bd_client_stats_store::Scope,
+    process_start: ProcessStart,
   ) -> StoreInitWithFallbackResult {
     let use_persistent_storage =
       *bd_runtime::runtime::state::UsePersistentStorage::register(runtime_loader)
@@ -503,15 +538,22 @@ impl Store {
         max_capacity_bytes: max_capacity,
         ..Default::default()
       };
-      Self::from_strategy(
+      // The cached runtime configuration from the previous run decides this launch's reset.
+      let process_start =
+        (*bd_runtime::runtime::state::ProcessStartMarkerEnabled::register(runtime_loader)
+          .into_inner()
+          .borrow())
+        .then_some(process_start);
+      let result = Self::persistent_with_reset(
         directory,
         config,
-        time_provider,
+        time_provider.clone(),
         runtime_loader,
-        InitStrategy::PersistentWithFallback,
         stats,
+        process_start,
       )
-      .await
+      .await;
+      Self::or_in_memory(result, time_provider, runtime_loader, stats)
     } else {
       // For in-memory, use max_capacity as the entry count limit
       StoreInitWithFallbackResult {
@@ -686,6 +728,42 @@ impl Store {
     }))
   }
 
+  /// Drops the previous process's feature flags, with one process-start marker when given and
+  /// otherwise with one deletion per flag.
+  async fn reset_feature_flags(&self, process_start: Option<ProcessStart>) {
+    if let Some(process_start) = process_start {
+      let mut locked = self.inner.write().await;
+      let had_flags = !locked.as_hashmap().feature_flags.is_empty();
+      let result = locked.start_process(process_start).await;
+      drop(locked);
+      match result {
+        Ok(timestamp) => {
+          log::debug!(
+            "recorded process start {:032x} at {timestamp}",
+            process_start.id
+          );
+          // Like the per-flag deletions, report a change only when flags were dropped, so a
+          // launch without flags does not by itself make log uploads ship a new snapshot.
+          if had_flags {
+            self.record_change(
+              OffsetDateTime::from_unix_timestamp_micros(timestamp.try_into().unwrap_or_default())
+                .unwrap_or_else(|_| OffsetDateTime::now_utc()),
+            );
+          }
+        },
+        // The marker is rejected only when system state alone (nearly) fills the journal, where
+        // per-flag deletions would not fit either. The previous flags then usually stay live, as
+        // they would if the deletions failed; if a rotation already compacted them away, they are
+        // gone from both the live state and the journal.
+        Err(e) => log::debug!("failed to record process start: {e}"),
+      }
+      return;
+    }
+
+    // Ignore errors during clearing - we'll proceed with whatever state we have.
+    let _ = self.clear(Scope::FeatureFlagExposure).await;
+  }
+
   pub async fn clear(&self, scope: Scope) -> anyhow::Result<StateChanges> {
     let mut locked_store = self.inner.write().await;
 
@@ -693,7 +771,7 @@ impl Store {
     let keys_to_remove: Vec<String> = locked_store
       .as_hashmap()
       .iter()
-      .filter(|(s, ..)| *s == scope)
+      .filter(|(s, key, _)| *s == scope && !ProcessStart::is_reserved(*s, key))
       .map(|(_, key, _)| key.clone())
       .collect_vec();
 

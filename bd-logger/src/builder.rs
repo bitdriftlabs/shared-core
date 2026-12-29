@@ -558,6 +558,9 @@ impl LoggerBuilder {
         time_provider.clone(),
         &runtime_loader,
         &scope,
+        bd_state::ProcessStart {
+          id: uuid::Uuid::new_v4().as_u128(),
+        },
       )
       .await;
 

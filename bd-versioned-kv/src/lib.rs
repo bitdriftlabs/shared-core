@@ -25,6 +25,7 @@ fn test_global_init() {
 #[cfg(test)]
 mod tests;
 
+mod process_start;
 mod scope;
 pub mod versioned_kv_journal;
 
@@ -39,6 +40,7 @@ pub const MAX_COMPRESSED_STATE_SNAPSHOT_BYTES: usize = 10 * 1024 * 1024;
 
 pub use bd_proto::protos::state::payload::StateValue;
 pub use bd_proto::protos::state::payload::state_value::Value_type;
+pub use process_start::ProcessStart;
 pub use scope::Scope;
 pub use versioned_kv_journal::filename::SnapshotFilename;
 pub use versioned_kv_journal::recovery::{

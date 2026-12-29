@@ -8,7 +8,7 @@
 use crate::versioned_kv_journal::TimestampedValue;
 use crate::versioned_kv_journal::framing::{Frame, decode_raw_frame};
 use crate::versioned_kv_journal::journal::{HEADER_SIZE, VERSION};
-use crate::{MAX_COMPRESSED_STATE_SNAPSHOT_BYTES, Scope};
+use crate::{MAX_COMPRESSED_STATE_SNAPSHOT_BYTES, ProcessStart, Scope};
 use ahash::{AHashMap, AHashSet};
 use bd_proto::protos::state::payload::StateValue;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -538,6 +538,15 @@ fn replay_journal_to_timestamp(
           break;
         }
 
+        offset += bytes_read;
+        // Like store replay, drop only flags older than the marker. A copy of the marker in a
+        // later journal's compacted state then keeps the flags written after the launch.
+        if ProcessStart::is_reserved(frame.scope, frame.key) {
+          map.retain(|(scope, _), value| {
+            *scope != Scope::FeatureFlagExposure || value.timestamp >= frame.timestamp_micros
+          });
+        }
+
         if frame.payload.value_type.is_none() {
           // Deletion (StateValue with no value_type set).
           map.remove(&(frame.scope, frame.key.to_string()));
@@ -551,8 +560,6 @@ fn replay_journal_to_timestamp(
             },
           );
         }
-
-        offset += bytes_read;
       },
       Err(_) => {
         // End of valid data or corrupted frame.
