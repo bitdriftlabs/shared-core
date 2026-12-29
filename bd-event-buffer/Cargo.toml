@@ -24,7 +24,7 @@ proptest.workspace    = true
 tokio                 = { workspace = true, features = ["rt", "test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-gungraun = { version = "0.20.1", features = ["act"] }
+gungraun = { version = "0.20.2", features = ["act"] }
 
 [[bench]]
 harness = false

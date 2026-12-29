@@ -20,7 +20,8 @@ doctest = false
 ### BEGIN HAKARI SECTION
 [dependencies]
 aho-corasick = { version = "1" }
-base64 = { version = "0.22" }
+base64-2b5c6dc72f624058 = { package = "base64", version = "0.23" }
+base64-3c51e837cfc5589a = { package = "base64", version = "0.22" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "wasmbind"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -59,6 +60,8 @@ regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["deflate", "json"] }
+ring = { version = "0.17" }
+rustls-pki-types = { version = "1", features = ["std"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
@@ -82,7 +85,8 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive", "s
 
 [build-dependencies]
 aho-corasick = { version = "1" }
-base64 = { version = "0.22" }
+base64-2b5c6dc72f624058 = { package = "base64", version = "0.23" }
+base64-3c51e837cfc5589a = { package = "base64", version = "0.22" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "wasmbind"] }
@@ -122,6 +126,8 @@ regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", features = ["deflate", "json"] }
+ring = { version = "0.17" }
+rustls-pki-types = { version = "1", features = ["std"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
@@ -156,7 +162,7 @@ mio = { version = "1", features = ["net", "os-ext"] }
 security-framework-sys = { version = "2" }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tower = { version = "0.5", default-features = false, features = ["timeout"] }
-tower-http = { version = "0.6", default-features = false, features = ["decompression-deflate", "follow-redirect"] }
+tower-http = { version = "0.7", features = ["compression-deflate", "decompression-deflate", "follow-redirect"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
 errno = { version = "0.3" }
@@ -167,6 +173,6 @@ mio = { version = "1", features = ["net", "os-ext"] }
 security-framework-sys = { version = "2" }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tower = { version = "0.5", default-features = false, features = ["timeout"] }
-tower-http = { version = "0.6", default-features = false, features = ["decompression-deflate", "follow-redirect"] }
+tower-http = { version = "0.7", features = ["compression-deflate", "decompression-deflate", "follow-redirect"] }
 
 ### END HAKARI SECTION
