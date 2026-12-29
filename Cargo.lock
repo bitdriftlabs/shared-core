@@ -1771,6 +1771,8 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest",
+ "ring",
+ "rustls-pki-types",
  "rustls-webpki",
  "security-framework-sys",
  "serde",
