@@ -9,16 +9,11 @@
 //! Tokio scopes ownership during polling and cancellation. Registry extensions carry that ownership
 //! through instrumented descendants, including work spawned without a task-local scope. The SDK
 //! bridge can start a span much later, so its builder also needs a token identifying the original
-//! owner. The actual tracing-to-OTEL conversion and conditional export remain production code.
+//! owner. The actual tracing-to-OTEL conversion remains production code.
 
 use super::{CaptureInner, TraceCaptureHandle};
-use crate::conditional_export::{
-  CaptureGroup,
-  ExportControl,
-  ExportControlledSpan,
-  WeakCaptureGroup,
-};
 use crate::server_capture::{Policy, RootContext, SpanPlan, SpanRoute, UnparentedSpan};
+use crate::span_export::ExportControl;
 use crate::{LogConfig, RegistryLayer, SwapLogger, otel};
 use opentelemetry::trace::{SpanBuilder, Tracer};
 use opentelemetry::{Context as OtelContext, KeyValue, Value};
@@ -153,7 +148,7 @@ struct CaptureTracer;
 const CAPTURE_TOKEN: &str = "bd_log.test.capture";
 
 impl Tracer for CaptureTracer {
-  type Span = ExportControlledSpan<SdkSpan>;
+  type Span = SdkSpan;
 
   fn span_builder<T>(&self, name: T) -> SpanBuilder
   where
@@ -180,7 +175,7 @@ impl Tracer for CaptureTracer {
       .get(&token)
       .and_then(Weak::upgrade)
       .expect("captured span provider must outlive its tracing span");
-    ExportControl::tracer(capture.tracer.clone()).build_with_context(builder, parent)
+    capture.tracer.build_with_context(builder, parent)
   }
 }
 
@@ -209,7 +204,6 @@ fn owner(ctx: &LayerContext<'_, Registry>, id: &Id) -> Option<OwnedSpan> {
 
 impl Layer<Registry> for CaptureLayer {
   fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: LayerContext<'_, Registry>) {
-    // Parentless conditional roots still belong to an entered, instrumented task's fixture.
     // This lookup only assigns ownership; the original attributes keep tracing/OTEL parentage.
     let parent = attrs
       .parent()
@@ -250,25 +244,9 @@ impl Layer<Registry> for CaptureLayer {
       None
     };
     let span = ctx.span(id).expect("new span must be registered");
-    {
-      let mut extensions = span.extensions_mut();
-      extensions.insert(OwnedSpan {
-        capture: capture.clone(),
-        token,
-      });
-      extensions.insert(capture.0.control.clone());
-    }
+    span.extensions_mut().insert(OwnedSpan { capture, token });
     drop(span);
     if let Some(token) = token {
-      ExportControl::register_child(attrs, id, &ctx);
-      if let Some(group) = ctx
-        .span(id)
-        .and_then(|span| span.extensions().get::<CaptureGroup>().cloned())
-      {
-        let mut state = capture.0.state.lock();
-        state.groups.retain(WeakCaptureGroup::is_pending);
-        state.groups.push(group.downgrade());
-      }
       BUILDING_SPAN.sync_scope(token, || self.inner.on_new_span(attrs, id, ctx));
     }
   }
@@ -297,15 +275,8 @@ impl Layer<Registry> for CaptureLayer {
     let Some(owner) = owner(&ctx, &id) else {
       return;
     };
-    let group = ctx
-      .span(&id)
-      .and_then(|span| span.extensions().get::<CaptureGroup>().cloned());
-    // Closing may activate a lazy SDK span. Keep its route until SDK end has buffered/exported it,
-    // then close conditional membership so the root cannot release an incomplete recording.
+    // Closing can lazily start the SDK span, so keep its route until the callback returns.
     self.inner.on_close(id.clone(), ctx);
-    if let Some(group) = group {
-      group.close_member();
-    }
     if let Some(token) = owner.token {
       routes().lock().remove(&token);
     }
@@ -313,8 +284,7 @@ impl Layer<Registry> for CaptureLayer {
   }
 
   unsafe fn downcast_raw(&self, id: TypeId) -> Option<*const ()> {
-    // Conditional macros discover ExportControl through the subscriber; register_root then selects
-    // the span's fixture-local control. Forward other downcasts for the bridge's span-context APIs.
+    // The if-parent macro discovers the fixture policy through the subscriber.
     if id == TypeId::of::<ExportControl>() {
       Some(std::ptr::from_ref(&self.control).cast())
     } else if id == TypeId::of::<Self>() {

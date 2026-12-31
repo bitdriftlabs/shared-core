@@ -8,8 +8,8 @@
 //! its generation until close, including when `OTel` activates its builder outside a layer
 //! callback.
 
-use crate::conditional_export::{ExportControl, ExportControlledSpan};
 use crate::otel::OtelLayer;
+use crate::span_export::ExportControl;
 use opentelemetry::trace::{SpanBuilder, Tracer};
 use opentelemetry::{Context, KeyValue, Value};
 use opentelemetry_sdk::error::OTelSdkError;
@@ -129,7 +129,7 @@ impl Drop for Generation {
 pub struct RoutingTracer(pub Arc<Exporters>);
 
 impl Tracer for RoutingTracer {
-  type Span = ExportControlledSpan<SdkSpan>;
+  type Span = SdkSpan;
 
   fn span_builder<T: Into<Cow<'static, str>>>(&self, name: T) -> SpanBuilder {
     SpanBuilder::from_name(name)
@@ -154,6 +154,6 @@ impl Tracer for RoutingTracer {
       .get(&id)
       .and_then(Weak::upgrade)
       .expect("tracing span pins its OTel exporter");
-    ExportControl::tracer(generation.sink().tracer.clone()).build_with_context(builder, parent)
+    generation.sink().tracer.build_with_context(builder, parent)
   }
 }

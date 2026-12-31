@@ -4,7 +4,6 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 
-use crate::conditional_export::ExportControl;
 use crate::server_capture::{
   EventOutput,
   FieldValue,
@@ -16,6 +15,7 @@ use crate::server_capture::{
   SpanPlan,
   SpanRoute,
 };
+use crate::span_export::ExportControl;
 use crate::test::TestExporter;
 use crate::{Exporters, LogConfig, OtelLayer, OtelSink, ReloadableLayerStack, otel};
 use opentelemetry::trace::TracerProvider as _;
@@ -125,13 +125,7 @@ fn exporter_replacement_keeps_live_and_lazy_span_ownership() {
     let lazy = crate::otel_info_span!("lazy");
     exporters.replace(Some(sink(SimpleSpanProcessor::new(new.clone()))));
     assert!(lazy.context().span().span_context().is_valid());
-    let retained = live.in_scope(|| {
-      drop(crate::otel_info_span_if_parent!("late-child"));
-      drop(crate::otel_span_on_error!("discarded-conditional"));
-      crate::otel_span_on_error!("late-conditional")
-    });
-    retained.retain();
-    drop(retained);
+    live.in_scope(|| drop(crate::otel_info_span_if_parent!("late-child")));
     drop(lazy);
     drop(live);
     drop(crate::otel_info_span!("new"));
@@ -139,14 +133,15 @@ fn exporter_replacement_keeps_live_and_lazy_span_ownership() {
     assert_eq!(new.exported_spans().len(), 1);
     assert_eq!(new.exported_spans()[0].name, "new");
     let old_spans = old.exported_spans();
-    assert_eq!(old_spans.len(), 4);
+    assert_eq!(old_spans.len(), 3);
     let live = old_spans.iter().find(|span| span.name == "live").unwrap();
     assert_eq!(trace_id, live.span_context.trace_id());
-    for name in ["late-child", "late-conditional"] {
-      let child = old_spans.iter().find(|span| span.name == name).unwrap();
-      assert_eq!(child.parent_span_id, live.span_context.span_id());
-      assert_eq!(child.span_context.trace_id(), trace_id);
-    }
+    let child = old_spans
+      .iter()
+      .find(|span| span.name == "late-child")
+      .unwrap();
+    assert_eq!(child.parent_span_id, live.span_context.span_id());
+    assert_eq!(child.span_context.trace_id(), trace_id);
     assert!(
       old_spans
         .iter()
@@ -266,8 +261,8 @@ impl Policy for ProbePolicy {
     let route = match name {
       "managed" => SpanRoute::Capture(self.scope.clone()),
       "disabled" => SpanRoute::Disable,
-      "legacy-failure" | "legacy-success" | "admitted-child" => {
-        assert!(root.is_none());
+      "admitted-child" => {
+        assert!(root.unwrap().inherits);
         SpanRoute::Disable
       },
       _ => SpanRoute::Export,
@@ -355,8 +350,6 @@ fn policy_routes_capture_observation_and_output_independently() {
     let managed = crate::otel_info_span!("managed");
     managed.in_scope(|| drop(crate::otel_info_span_if_parent!("managed-child")));
     drop(managed);
-    crate::otel_span_on_error!("legacy-failure").retain();
-    drop(crate::otel_span_on_error!("legacy-success"));
   });
 
   let observations = policy.observations.lock();
@@ -391,7 +384,7 @@ fn policy_routes_capture_observation_and_output_independently() {
       .iter()
       .map(|span| span.name.as_ref())
       .collect::<Vec<_>>(),
-    ["admitted-child", "ancestor", "legacy-failure"]
+    ["admitted-child", "ancestor"]
   );
   assert_eq!(spans[1].events.len(), 1);
   assert!(spans[1].events[0].attributes.iter().any(|attribute| {

@@ -9,8 +9,8 @@
 //! A span can participate in workflow observation without producing an `OTel` span. For managed
 //! traces, the `OTel` bridge still builds the span and hands it to the owning capture on close.
 
-use crate::conditional_export::ExportControl;
-pub use crate::conditional_export::estimated_span_bytes;
+use crate::span_export::ExportControl;
+pub use crate::span_export::estimated_span_bytes;
 use opentelemetry_sdk::trace::{SpanData, SpanProcessor};
 use parking_lot::Mutex;
 use std::cell::RefCell;
@@ -253,11 +253,12 @@ impl SpanObservation {
   }
 }
 
-/// Routing for a span outside an existing managed scope.
+/// Routing for a new span. A close filter affects only that span, not its inherited scope.
 pub enum SpanRoute {
   Export,
   Disable,
   Capture(Arc<dyn Scope>),
+  Filter(Arc<dyn CloseFilter>),
 }
 
 /// Output routing for an event; independent of whether workflows evaluate it.
@@ -267,11 +268,21 @@ pub enum EventOutput {
   Suppress,
 }
 
-/// Root inputs used only when a span does not inherit capture or legacy conditional routing.
+/// Recording state of the nearest direct tracing ancestor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpanParent {
+  Absent,
+  Recording,
+  Suppressed,
+}
+
+/// Initial routing inputs. The field view is collected only if a selected workflow needs it.
 pub struct RootContext<'a> {
   pub module: Option<&'a str>,
   pub local_default: Option<bool>,
-  pub has_otel_parent: bool,
+  pub parent: SpanParent,
+  pub inherits: bool,
+  pub if_parent: bool,
   pub fields: &'a dyn Fn() -> RootFields,
 }
 
@@ -295,8 +306,7 @@ pub trait Policy: Debug + Send + Sync {
     FieldLimits::default()
   }
 
-  /// Resolve export routing and independent observation. Without root inputs, only the
-  /// observation plan is used. Initial fields are collected lazily.
+  /// Resolve export routing and independent observation. Initial fields are collected lazily.
   fn span_plan(&self, callsite: &str, root: Option<RootContext<'_>>) -> SpanPlan;
   /// Check workflow interest before evaluating fields or creating a standalone trace.
   fn unparented_span(&self, _: &str, _: &str, _: Option<&str>) -> UnparentedSpan {
@@ -377,49 +387,48 @@ impl ManagedSpan {
   }
 }
 
-type ObservationFields = (Fields, Fields);
-type ClosingScope = (
-  ExportControl,
-  Arc<dyn Scope>,
-  bool,
-  Option<ObservationFields>,
-);
-type CompletedScope = (Arc<dyn Scope>, bool, Option<ObservationFields>);
+pub type ObservationFields = (Fields, Fields);
+
+/// Selects a completed span before export, without buffering or releasing its inherited scope.
+pub trait CloseFilter: Send + Sync {
+  fn keep(&self, span: &SpanData, observed: Option<ObservationFields>) -> bool;
+}
+
+pub(crate) enum CloseAction {
+  Buffer { scope: Arc<dyn Scope>, root: bool },
+  Filter(Arc<dyn CloseFilter>),
+}
+
+type ClosingSpan = (ExportControl, CloseAction, Option<ObservationFields>);
+type CompletedSpan = (CloseAction, Option<ObservationFields>);
 
 thread_local! {
-  static CLOSING_SCOPE: RefCell<Option<ClosingScope>> = const { RefCell::new(None) };
+  static CLOSING_SPAN: RefCell<Option<ClosingSpan>> = const { RefCell::new(None) };
 }
 
 /// The tracing bridge ends its SDK span synchronously in `on_close`. Match the owning processor
 /// and consume the slot before calling policy so nested logging cannot acquire this scope.
 pub(crate) struct ClosingGuard {
-  previous: Option<ClosingScope>,
+  previous: Option<ClosingSpan>,
   thread: PhantomData<Rc<()>>,
 }
 
 impl ClosingGuard {
   pub(crate) fn enter(
     control: &ExportControl,
-    managed: ManagedSpan,
+    action: CloseAction,
     observed: &mut Option<ObservationFields>,
-  ) -> Option<Self> {
-    let scope = managed.scope?;
-    Some(Self {
-      previous: CLOSING_SCOPE.with(|slot| {
-        slot.replace(Some((
-          control.clone(),
-          scope,
-          managed.root,
-          observed.take(),
-        )))
-      }),
+  ) -> Self {
+    Self {
+      previous: CLOSING_SPAN
+        .with(|slot| slot.replace(Some((control.clone(), action, observed.take())))),
       thread: PhantomData,
-    })
+    }
   }
 
   pub(crate) fn finish(self) -> Option<ObservationFields> {
     // No processor consumed this close (for example, when the SDK span was not recording).
-    let observed = CLOSING_SCOPE.with(|slot| slot.borrow_mut().as_mut()?.3.take());
+    let observed = CLOSING_SPAN.with(|slot| slot.borrow_mut().as_mut()?.2.take());
     drop(self);
     observed
   }
@@ -427,19 +436,17 @@ impl ClosingGuard {
 
 impl Drop for ClosingGuard {
   fn drop(&mut self) {
-    CLOSING_SCOPE.with(|slot| slot.replace(self.previous.take()));
+    CLOSING_SPAN.with(|slot| slot.replace(self.previous.take()));
   }
 }
 
-pub(crate) fn take_closing_scope(control: &ExportControl) -> Option<CompletedScope> {
-  CLOSING_SCOPE.with(|slot| {
+pub(crate) fn take_closing_span(control: &ExportControl) -> Option<CompletedSpan> {
+  CLOSING_SPAN.with(|slot| {
     let mut slot = slot.borrow_mut();
     let (owner, ..) = slot.as_ref()?;
     if !owner.same_provider(control) {
       return None;
     }
-    slot
-      .take()
-      .map(|(_, scope, root, observed)| (scope, root, observed))
+    slot.take().map(|(_, action, observed)| (action, observed))
   })
 }
