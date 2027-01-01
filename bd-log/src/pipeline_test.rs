@@ -22,13 +22,16 @@ use crate::server_capture::{
 use crate::span_export::ExportControl;
 use crate::test::TestExporter;
 use crate::{Exporters, LogConfig, OtelLayer, OtelSink, ReloadableLayerStack, otel};
-use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::Context as OtelContext;
+use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
+use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{
   BatchConfigBuilder,
   BatchSpanProcessor,
   Sampler,
   SdkTracerProvider,
   SimpleSpanProcessor,
+  Span as SdkSpan,
   SpanData,
   SpanProcessor,
 };
@@ -553,5 +556,63 @@ fn effective_name_reaches_parentless_observation_preflight() {
   assert_eq!(
     observations[0].0.get("outcome"),
     Some(&FieldValue::String("complete".to_owned()))
+  );
+}
+
+#[derive(Debug)]
+struct ReentrantStart {
+  other: Arc<Mutex<Option<SdkSpan>>>,
+  downstream: SimpleSpanProcessor<TestExporter>,
+}
+
+impl SpanProcessor for ReentrantStart {
+  fn on_start(&self, _: &mut SdkSpan, _: &OtelContext) {
+    let other = self.other.lock().take();
+    if let Some(mut other) = other {
+      other.end();
+    }
+  }
+
+  fn on_end(&self, span: SpanData) {
+    self.downstream.on_end(span);
+  }
+
+  fn force_flush(&self) -> OTelSdkResult {
+    self.downstream.force_flush()
+  }
+
+  fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+    self.downstream.shutdown_with_timeout(timeout)
+  }
+}
+
+#[test]
+fn nested_sdk_close_cannot_consume_the_outer_filter() {
+  let exporter = TestExporter::default();
+  let other = Arc::new(Mutex::new(None));
+  let layer = sink(ReentrantStart {
+    other: other.clone(),
+    downstream: SimpleSpanProcessor::new(exporter.clone()),
+  });
+  let policy = Arc::new(ProbePolicy::default());
+  layer.control.set_server_policy(policy.clone());
+  let unrelated = layer.tracer.start("unrelated");
+  *other.lock() = Some(unrelated);
+  let exporters = Arc::new(Exporters::default());
+  exporters.replace(Some(layer));
+  let (layers, _) = ReloadableLayerStack::new(Vec::new(), exporters);
+  tracing::subscriber::with_default(Registry::default().with(layers), || {
+    // Never enter this span: the bridge builds it in on_close while the filter is armed.
+    drop(crate::otel_info_span!("drop-filtered", outcome = "dropped"));
+  });
+
+  let spans = exporter.exported_spans();
+  assert_eq!(spans.len(), 1);
+  assert_eq!(spans[0].name, "unrelated");
+  let observations = policy.observations.lock();
+  assert_eq!(observations.len(), 1);
+  assert_eq!(
+    observations[0].0.get("span_name"),
+    Some(&FieldValue::String("drop-filtered".to_owned()))
   );
 }

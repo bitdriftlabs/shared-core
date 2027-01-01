@@ -438,6 +438,15 @@ impl ClosingGuard {
     }
   }
 
+  /// Temporarily hide a pending close while SDK span creation runs its callbacks.
+  pub(crate) fn suspend() -> Option<Self> {
+    let previous = CLOSING_SPAN.with(|slot| slot.borrow_mut().take())?;
+    Some(Self {
+      previous: Some(previous),
+      thread: PhantomData,
+    })
+  }
+
   pub(crate) fn finish(self) -> Option<ObservationFields> {
     // No processor consumed this close (for example, when the SDK span was not recording).
     let observed = CLOSING_SPAN.with(|slot| slot.borrow_mut().as_mut()?.2.take());

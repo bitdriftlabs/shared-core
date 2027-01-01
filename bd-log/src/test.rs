@@ -32,7 +32,9 @@ mod routing;
 #[path = "./test_test.rs"]
 mod tests;
 
-use crate::span_export::estimated_span_bytes;
+use crate::LogConfig;
+use crate::otel::{OtelLayer, OtelSink};
+use crate::span_export::{ExportControl, estimated_span_bytes};
 use opentelemetry::trace::{TraceContextExt as _, TracerProvider as _};
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::runtime::{Tokio, TokioCurrentThread};
@@ -136,6 +138,23 @@ impl SpanExporter for TestExporter {
       Ok(())
     };
     std::future::ready(result)
+  }
+}
+
+impl OtelSink for TestExporter {
+  fn build_layer(&self) -> anyhow::Result<OtelLayer> {
+    let control = ExportControl::default();
+    let provider = SdkTracerProvider::builder()
+      .with_sampler(Sampler::AlwaysOn)
+      .with_max_attributes_per_span(16)
+      .with_span_processor(control.processor(SimpleSpanProcessor::new(self.clone())))
+      .build();
+    Ok(OtelLayer {
+      tracer: provider.tracer("test"),
+      provider,
+      control,
+      runtime: None,
+    })
   }
 }
 
@@ -391,10 +410,7 @@ pub fn capture_traces<F: Future>(future: F) -> (Vec<SpanData>, F::Output) {
 
 /// Run a logging pipeline against a private subscriber. The closure must finish its traced work
 /// before returning; this helper drains the real configured sink without changing global logging.
-pub fn with_log_config<R>(
-  config: &crate::LogConfig,
-  work: impl FnOnce() -> R,
-) -> anyhow::Result<R> {
+pub fn with_log_config<R>(config: &LogConfig, work: impl FnOnce() -> R) -> anyhow::Result<R> {
   use tracing_subscriber::layer::SubscriberExt as _;
 
   let exporters = Arc::new(crate::Exporters::default());
@@ -416,4 +432,16 @@ pub fn with_log_config<R>(
     exporter.provider().shutdown()?;
   }
   Ok(result)
+}
+
+/// Run a private logging pipeline with the supplied policy and a synchronous in-memory sink.
+/// The callback can snapshot exported spans before its work finishes.
+pub fn with_recording_log_config<R>(
+  config: LogConfig,
+  work: impl FnOnce(&dyn Fn() -> Vec<SpanData>) -> R,
+) -> anyhow::Result<R> {
+  let exporter = TestExporter::default();
+  with_log_config(&config.with_otel(exporter.clone()), || {
+    work(&|| exporter.exported_spans())
+  })
 }
