@@ -622,3 +622,27 @@ fn play_services_frame_preserves_stack() -> anyhow::Result<()> {
   assert_eq!(frames.get(2).symbol_name(), Some("android.os.Looper.loop"));
   Ok(())
 }
+
+#[test]
+fn empty_source_name_preserves_stack() -> anyhow::Result<()> {
+  let mut builder = FlatBufferBuilder::new();
+  let contents = "\"main\" prio=5 tid=1 Runnable
+  at com.example.A.first(A.java:1)
+  at a.b.c(:10)
+  at android.os.Looper.loop(Looper.java:294)
+";
+  let file = make_tempfile(contents.as_bytes())?;
+  let mmap = unsafe { memmap2::Mmap::map(&file)? };
+  let input = MemmapView::new(&mmap);
+  let mut images = BTreeMap::new();
+  let (_, args) = run_fbb_parser!(build_thread, builder, &mut images, input);
+  let offset = Thread::create(&mut builder, &args);
+  let thread = get_table!(Thread, builder, offset);
+  let frames = thread.stack_trace().unwrap();
+  assert_eq!(frames.len(), 3);
+  let source = frames.get(1).source_file().unwrap();
+  assert_eq!(source.path(), Some(""));
+  assert_eq!(source.line(), 10);
+  assert_eq!(frames.get(2).symbol_name(), Some("android.os.Looper.loop"));
+  Ok(())
+}

@@ -610,10 +610,17 @@ fn native_path_parser<'a, E: ParseError<MemmapView<'a>>>(
 fn source_location<'a, E: ParseError<MemmapView<'a>>>(
   input: MemmapView<'a>,
 ) -> IResult<MemmapView<'a>, Source, E> {
-  // Play services source names can contain both colons and parentheses.
+  // Play services source names can contain both colons and parentheses, and obfuscated classes can
+  // have an empty name followed by a line number.
   let segment = input.take(input.find('\n').unwrap_or(input.len()));
   let line = segment.as_str();
   let location = line.strip_suffix(')').unwrap_or(line);
+  if location.is_empty() {
+    return Err(nom::Err::Error(E::from_error_kind(
+      input,
+      ErrorKind::TakeWhile1,
+    )));
+  }
   let (path, lineno) = if let Some((path, suffix)) = location.rsplit_once(':')
     && let Ok(number) = suffix.parse()
   {
@@ -621,12 +628,6 @@ fn source_location<'a, E: ParseError<MemmapView<'a>>>(
   } else {
     (location, None)
   };
-  if path.is_empty() {
-    return Err(nom::Err::Error(E::from_error_kind(
-      input,
-      ErrorKind::TakeWhile1,
-    )));
-  }
   Ok((
     input.take_from(location.len()),
     Source {
