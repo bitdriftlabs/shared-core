@@ -67,15 +67,14 @@
 #[path = "./lib_test.rs"]
 mod tests;
 
-mod conditional_export;
 pub mod otel;
 mod otel_reload;
 pub mod server_capture;
+mod span_export;
 #[doc(hidden)]
 pub mod test;
 
 use anyhow::anyhow;
-use conditional_export::{CaptureGroup, ExportControl};
 pub use otel::{
   LogConfig,
   LogOutput,
@@ -92,6 +91,8 @@ pub use otel::{
 };
 use otel_reload::{Exporters, Generation};
 use server_capture::{
+  CloseAction,
+  CloseFilter,
   ClosingGuard,
   EventOutput,
   FieldLimits,
@@ -104,9 +105,11 @@ use server_capture::{
   RootContext,
   RoutingName,
   SpanObservation,
+  SpanParent,
   SpanRoute,
   with_event_name,
 };
+use span_export::ExportControl;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::marker::PhantomData;
@@ -300,8 +303,8 @@ impl<L, Marker> TargetedLayer<L, Marker> {
 
 struct OtelParent {
   generation: Arc<Generation>,
+  kind: SpanParent,
   managed: Option<ManagedSpan>,
-  legacy: bool,
 }
 
 impl OtelParent {
@@ -311,34 +314,45 @@ impl OtelParent {
       let state = extensions.get::<OtelSpanState>()?;
       Some(Self {
         generation: state.generation.clone(),
+        kind: if state
+          .managed
+          .as_ref()
+          .is_none_or(|managed| managed.recording)
+        {
+          SpanParent::Recording
+        } else {
+          SpanParent::Suppressed
+        },
         managed: state.managed.as_ref().map(|managed| ManagedSpan {
           recording: managed.allows_child(),
           scope: managed.scope.clone(),
           root: false,
         }),
-        legacy: state.legacy,
       })
     })
   }
 }
 
-/// Managed ancestry wins over local and remote defaults. Legacy conditional-on-error spans
-/// keep their own export contract; observation is independent of both.
+#[derive(Default)]
+struct SpanDecision {
+  managed: Option<ManagedSpan>,
+  observation: Option<SpanObservation>,
+  scope: Option<Arc<ObservationScope>>,
+  filter: Option<Arc<dyn CloseFilter>>,
+}
+
+/// Managed ancestry wins over root defaults. A close filter selects only its own span.
 fn plan_span(
-  policy: &dyn Policy,
+  policy: Option<&dyn Policy>,
   attrs: &Attributes<'_>,
   parent: Option<OtelParent>,
   observation_parent: Option<&SpanRef<'_, Registry>>,
-) -> (
-  Option<ManagedSpan>,
-  Option<SpanObservation>,
-  Option<Arc<ObservationScope>>,
-  bool,
-) {
+) -> SpanDecision {
   let metadata = attrs.metadata();
-  let has_otel_parent = parent.is_some();
-  let legacy = metadata.fields().field("bd_log.conditional").is_some()
-    || parent.as_ref().is_some_and(|parent| parent.legacy);
+  let parent_kind = parent
+    .as_ref()
+    .map_or(SpanParent::Absent, |parent| parent.kind);
+  let has_otel_parent = parent_kind != SpanParent::Absent;
   let managed = parent.and_then(|parent| parent.managed);
 
   // Empty, static call-site markers carry a default without exporting an OTel attribute.
@@ -354,40 +368,59 @@ fn plan_span(
   // Define how an early subtree release avoids duplicate export and handles a buffered parent
   // that may never export before allowing a child policy to acquire its own buffer.
   let inherit_parent = if_parent && (managed.is_some() || has_otel_parent);
-  let may_route = managed.is_none() && !legacy && !inherit_parent;
+  let inherits = managed.is_some() || inherit_parent;
+  let Some(policy) = policy else {
+    let managed = managed.or_else(|| {
+      (!inherits && local_default == Some(false)).then_some(ManagedSpan {
+        recording: false,
+        scope: None,
+        root: true,
+      })
+    });
+    return SpanDecision {
+      managed,
+      ..SpanDecision::default()
+    };
+  };
   let limits = OnceCell::new();
   let limits = || *limits.get_or_init(|| policy.field_limits());
   let root_scope = OnceCell::new();
   let root_scope_ref = || root_scope.get_or_init(|| make_observation_scope(attrs, None, limits()));
   let plan = policy.span_plan(
     metadata.name(),
-    may_route.then_some(RootContext {
+    Some(RootContext {
       module: metadata.module_path(),
       local_default,
-      has_otel_parent,
+      parent: parent_kind,
+      inherits,
+      if_parent,
       fields: &|| root_scope_ref().fields.clone(),
     }),
   );
   let retain_context = policy.retains_root_context()
     && !metadata.fields().is_empty()
     && !inherit_parent
-    && (local_default.is_some() || (!has_otel_parent && managed.is_none() && !legacy));
-  let managed = if may_route {
-    match plan.route {
-      SpanRoute::Export => None,
-      SpanRoute::Disable => Some(ManagedSpan {
+    && (local_default.is_some() || (!has_otel_parent && managed.is_none()));
+  let (managed, filter) = match plan.route {
+    SpanRoute::Filter(filter) => (managed, Some(filter)),
+    _ if inherits => (managed, None),
+    SpanRoute::Export => (None, None),
+    SpanRoute::Disable => (
+      Some(ManagedSpan {
         recording: false,
         scope: None,
         root: true,
       }),
-      SpanRoute::Capture(scope) => Some(ManagedSpan {
+      None,
+    ),
+    SpanRoute::Capture(scope) => (
+      Some(ManagedSpan {
         recording: true,
         scope: Some(scope),
         root: true,
       }),
-    }
-  } else {
-    managed
+      None,
+    ),
   };
   let observation = plan
     .observations
@@ -395,14 +428,22 @@ fn plan_span(
     .and_then(|rules| start_span_observation(rules, attrs, observation_parent, limits()));
   // Retain root context for policies deployed while the connection is already open.
   // Managed captures share this field view rather than recording the root twice.
-  let scope = if retain_context || root_scope.get().is_some() {
+  let capture_root = managed
+    .as_ref()
+    .is_some_and(|managed| managed.root && managed.scope.is_some());
+  let scope = if retain_context || (capture_root && root_scope.get().is_some()) {
     Some(root_scope_ref().clone())
   } else {
     plan
       .scope_fields
       .map(|keys| make_observation_scope(attrs, Some(keys), limits()))
   };
-  (managed, observation, scope, legacy)
+  SpanDecision {
+    managed,
+    observation,
+    scope,
+    filter,
+  }
 }
 
 fn make_observation_scope(
@@ -460,7 +501,7 @@ struct OtelSpanState {
   managed: Option<ManagedSpan>,
   observation: Option<SpanObservation>,
   scope: Option<Arc<ObservationScope>>,
-  legacy: bool,
+  filter: Option<Arc<dyn CloseFilter>>,
 }
 
 impl<L, Marker> Layer<Registry> for TargetedLayer<L, Marker>
@@ -481,27 +522,11 @@ where
       }
     });
     let otel_parent = parent.as_ref().and_then(OtelParent::resolve);
-    // A conditional root attaches the ambient direct OTel context after creation. Inherit
-    // its exporter, but not its routing or capture group.
-    let conditional_generation = self.exporters.as_ref().and_then(|_| {
-      if !attrs.is_root() || attrs.fields().field("bd_log.conditional").is_none() {
-        return None;
-      }
-      let ambient = ctx.lookup_current()?;
-      if !otel::is_direct_otel_target(ambient.metadata()) {
-        return None;
-      }
-      let extensions = ambient.extensions();
-      let state = extensions.get::<OtelSpanState>()?;
-      extensions
-        .get::<SpanRouteMarker<Marker>>()
-        .map(|_| state.generation.clone())
-    });
     // Keep a trace's callbacks and buffered children on the provider that started it.
     // Only a new trace chooses the current exporter generation.
     let generation = self.exporters.as_ref().and_then(|exporters| {
       otel_parent.as_ref().map_or_else(
-        || conditional_generation.or_else(|| exporters.current()),
+        || exporters.current(),
         |parent| Some(parent.generation.clone()),
       )
     });
@@ -512,21 +537,27 @@ where
       let policy = generation
         .as_ref()
         .and_then(|generation| generation.control().server_policy());
-      let (managed, observation, scope, legacy) =
-        policy.map_or((None, None, None, false), |policy| {
-          // The macro opens a separate OTel trace when the entered parent is pending.
-          // Observation still needs that logical ancestor's fields.
-          let logical_parent = (attrs.is_root()
-            && attrs.fields().field("bd_log.if_parent").is_some())
-          .then(|| ctx.lookup_current())
-          .flatten();
-          plan_span(
-            policy,
-            attrs,
-            otel_parent,
-            parent.as_ref().or(logical_parent.as_ref()),
-          )
-        });
+      let SpanDecision {
+        managed,
+        observation,
+        scope,
+        filter,
+      } = if generation.is_some() {
+        // The macro opens a separate OTel trace when the entered parent is pending.
+        // Observation still needs that logical ancestor's fields.
+        let logical_parent = (attrs.is_root()
+          && attrs.fields().field("bd_log.if_parent").is_some())
+        .then(|| ctx.lookup_current())
+        .flatten();
+        plan_span(
+          policy,
+          attrs,
+          otel_parent,
+          parent.as_ref().or(logical_parent.as_ref()),
+        )
+      } else {
+        SpanDecision::default()
+      };
 
       let mut extensions = span.extensions_mut();
       if let Some(generation) = &generation {
@@ -536,7 +567,7 @@ where
           managed,
           observation,
           scope,
-          legacy,
+          filter,
         });
         if !recording {
           return;
@@ -547,7 +578,6 @@ where
 
     drop(parent);
     if let Some(generation) = generation {
-      ExportControl::register_child(attrs, id, &ctx);
       generation.building(|| self.inner.on_new_span(attrs, id, ctx));
     } else {
       self.inner.on_new_span(attrs, id, ctx);
@@ -646,7 +676,7 @@ where
 
   fn on_close(&self, id: Id, ctx: Context<'_, Registry>) {
     let Some(span) = ctx.span(&id) else { return };
-    let (routed, generation, observed, group, managed) = {
+    let (routed, generation, observed, action) = {
       let extensions = span.extensions();
       let routed = extensions.get::<SpanRouteMarker<Marker>>().is_some();
       let state = self
@@ -655,13 +685,23 @@ where
         .and_then(|_| extensions.get::<OtelSpanState>());
       let generation = state.map(|state| state.generation.clone());
       let observed = state.is_some_and(|state| state.observation.is_some());
-      let group = state
-        .filter(|_| routed)
-        .and_then(|_| extensions.get::<CaptureGroup>().cloned());
-      let managed = state
-        .filter(|_| routed)
-        .and_then(|state| state.managed.clone());
-      (routed, generation, observed, group, managed)
+      let action = state.filter(|_| routed).and_then(|state| {
+        if let Some(filter) = &state.filter {
+          return Some(CloseAction::Filter {
+            filter: filter.clone(),
+            scope: state
+              .managed
+              .as_ref()
+              .and_then(|managed| managed.scope.clone()),
+          });
+        }
+        let managed = state.managed.as_ref()?;
+        Some(CloseAction::Buffer {
+          scope: managed.scope.clone()?,
+          root: managed.root,
+        })
+      });
+      (routed, generation, observed, action)
     };
     let control = generation.as_ref().map(|generation| generation.control());
     let policy = control.and_then(ExportControl::server_policy);
@@ -679,13 +719,10 @@ where
     drop(span);
     if routed {
       let closing = control
-        .zip(managed)
-        .and_then(|(control, managed)| ClosingGuard::enter(control, managed, &mut observed));
+        .zip(action)
+        .map(|(control, action)| ClosingGuard::enter(control, action, &mut observed));
       self.inner.on_close(id, ctx);
       observed = observed.or_else(|| closing.and_then(ClosingGuard::finish));
-      if let Some(group) = group {
-        group.close_member();
-      }
     }
     if let Some((observed, policy)) = observed.zip(policy) {
       policy.span_closed(&observed.0, &observed.1);

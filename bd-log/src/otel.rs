@@ -8,10 +8,9 @@
 #[path = "./otel_test.rs"]
 mod tests;
 
-pub use crate::conditional_export::TraceCaptureLimits;
-use crate::conditional_export::{CaptureGroup, ExportControl};
 use crate::otel_reload::{Exporters, RoutingTracer};
 use crate::server_capture::UnparentedSpan;
+use crate::span_export::ExportControl;
 use crate::{DEFAULT_FILTER_RULES, OtelSpanState, RegistryLayer};
 use anyhow::anyhow;
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
@@ -21,14 +20,11 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::runtime::{Tokio, TokioCurrentThread};
 use opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor;
 use opentelemetry_sdk::trace::{Sampler, SdkTracer, SdkTracerProvider, SpanExporter};
-use std::fmt::{self, Display};
-use std::future::Future;
-use std::ops::Deref;
+use std::fmt;
 use std::sync::Arc;
 use tokio::runtime::{Handle, RuntimeFlavor};
 #[doc(hidden)]
 pub use tracing as __tracing;
-use tracing::Instrument as _;
 use tracing::span::Id;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::Registry;
@@ -290,7 +286,6 @@ pub(crate) fn is_not_direct_otel_target(metadata: &tracing::Metadata<'_>) -> boo
   !is_direct_otel_target(metadata)
 }
 
-// Used by the legacy error-only capture helper, which uses tracing's implicit parent.
 #[doc(hidden)]
 #[must_use]
 #[inline]
@@ -298,6 +293,44 @@ pub fn current_span_is_direct_otel() -> bool {
   tracing::Span::current()
     .metadata()
     .is_some_and(is_direct_otel_target)
+}
+
+/// Whether a span records `OTel` data or has a workflow close observation. Unlike
+/// `Span::is_disabled`, this accounts for routing decisions made after tracing creates the span.
+#[must_use]
+pub fn span_is_recorded(span: &tracing::Span) -> bool {
+  span_records(span, true)
+}
+
+/// Whether a span can supply an `OTel` parent ID. An observation-only span cannot.
+#[must_use]
+pub fn span_is_traced(span: &tracing::Span) -> bool {
+  span_records(span, false)
+}
+
+fn span_records(span: &tracing::Span, include_observation: bool) -> bool {
+  if !span.metadata().is_some_and(is_direct_otel_target) {
+    return false;
+  }
+  span
+    .with_subscriber(|(id, dispatch)| {
+      let registered = dispatch
+        .downcast_ref::<Registry>()
+        .and_then(|registry| registry.span(id));
+      if let Some(registered) = registered
+        && let Some(state) = registered.extensions().get::<crate::OtelSpanState>()
+      {
+        return (include_observation && state.observation.is_some())
+          || state
+            .managed
+            .as_ref()
+            .is_none_or(|managed| managed.recording);
+      }
+      // Local and fixture layers may not attach routing state. An exporter-managed
+      // pipeline does; don't treat a direct span opened before installation as admitted.
+      dispatch.downcast_ref::<Exporters>().is_none()
+    })
+    .unwrap_or(false)
 }
 
 /// Resolve a conditional span's parent before evaluating its fields. The outer option controls
@@ -433,183 +466,6 @@ pub(crate) fn build_direct_otel_layer(exporters: Arc<Exporters>) -> RegistryLaye
       .with_target(false),
     exporters,
   )
-}
-
-//
-// ConditionalTrace
-//
-
-// TODO(server-workflows): Migrate error-only capture callers to workflows once they can express
-// the same completion/cancellation contract. Keep this independent routing until that migration.
-/// An independently retained local capture whose decision applies to its controlled child spans.
-/// Clones share one decision. Dropping the last handle without a decision discards the capture.
-/// Only the existing dedicated OTEL target is recorded; ordinary library spans stay excluded.
-/// Propagate a tracing parent handle to detached tasks so their membership is registered before
-/// lazy SDK span creation. Trace parentage does not determine local capture ownership.
-#[derive(Clone, Debug)]
-pub struct ConditionalTrace {
-  span: tracing::Span,
-  decision: Arc<CaptureDecision>,
-  has_ambient_parent: bool,
-}
-
-//
-// CaptureDecision
-//
-
-#[derive(Debug)]
-struct CaptureDecision(Option<CaptureGroup>);
-
-impl Drop for CaptureDecision {
-  fn drop(&mut self) {
-    if let Some(group) = &self.0 {
-      group.decide(false);
-    }
-  }
-}
-
-impl ConditionalTrace {
-  /// Register a newly created, unstarted capture span with no tracing parent.
-  /// The OTEL parent is set separately so nested captures keep independent ownership.
-  /// Prefer `otel_span_on_error!` for capture creation.
-  #[doc(hidden)]
-  #[must_use]
-  pub fn new(span: tracing::Span, limits: TraceCaptureLimits) -> Self {
-    let has_ambient_parent = current_span_is_direct_otel();
-    let parent_context = if has_ambient_parent {
-      tracing::Span::current().context()
-    } else {
-      opentelemetry::Context::new()
-    };
-    let group = span
-      .with_subscriber(|(id, dispatch)| {
-        let generation = dispatch
-          .downcast_ref::<Registry>()?
-          .span(id)?
-          .extensions()
-          .get::<OtelSpanState>()
-          .map(|state| state.generation.clone());
-        generation
-          .as_ref()
-          .map(|generation| generation.control())
-          .or_else(|| dispatch.downcast_ref::<ExportControl>())?
-          .register_root(&span, limits)
-      })
-      .flatten();
-    if let Some(group) = &group {
-      let _ = span.set_parent(parent_context.with_value(group.clone()));
-    }
-    Self {
-      span,
-      decision: Arc::new(CaptureDecision(group)),
-      has_ambient_parent,
-    }
-  }
-
-  /// Whether the entered parent at capture creation was a direct `OTel` span.
-  #[must_use]
-  pub fn has_ambient_parent(&self) -> bool {
-    self.has_ambient_parent
-  }
-
-  /// Retain the complete local group when its spans close. The first decision is final.
-  pub fn retain(&self) {
-    self.decide(true);
-  }
-
-  fn decide(&self, retain: bool) {
-    if let Some(group) = &self.decision.0 {
-      group.decide(retain);
-    }
-  }
-}
-
-impl Deref for ConditionalTrace {
-  type Target = tracing::Span;
-
-  fn deref(&self) -> &Self::Target {
-    &self.span
-  }
-}
-
-/// Instrument a Result-returning future and export its local trace only on the final error.
-/// Cancellation leaves the span suppressed. The span must be created with `otel_span_on_error!`.
-pub fn instrument_on_error<F, T, E>(
-  future: F,
-  span: ConditionalTrace,
-) -> impl Future<Output = Result<T, E>>
-where
-  F: Future<Output = Result<T, E>>,
-  E: Display,
-{
-  instrument_with_retention(future, span, false)
-}
-
-/// Export final errors, selected successes, and completed operations with a direct OTEL parent.
-/// Parent eligibility uses the legacy direct-parent check at capture creation; cancellation
-/// remains suppressed in every case.
-pub fn instrument_on_error_or_sample<F, T, E>(
-  future: F,
-  span: ConditionalTrace,
-  retain_on_success: bool,
-) -> impl Future<Output = Result<T, E>>
-where
-  F: Future<Output = Result<T, E>>,
-  E: Display,
-{
-  let retain_on_success = retain_on_success || span.has_ambient_parent();
-  instrument_with_retention(future, span, retain_on_success)
-}
-
-fn instrument_with_retention<F, T, E>(
-  future: F,
-  span: ConditionalTrace,
-  retain_on_success: bool,
-) -> impl Future<Output = Result<T, E>>
-where
-  F: Future<Output = Result<T, E>>,
-  E: Display,
-{
-  let cancellation = CaptureDecision(span.decision.0.clone());
-  async move {
-    let result = future.instrument(span.span.clone()).await;
-    if let Err(error) = &result {
-      let description: String = error.to_string().chars().take(1_024).collect();
-      span.record("otel.status_code", "ERROR");
-      span.record("otel.status_description", description.as_str());
-    }
-    span.decide(result.is_err() || retain_on_success);
-    drop(cancellation);
-    result
-  }
-}
-
-/// Create an independently retained capture beneath the current direct OTEL parent, or a trace root
-/// when no such parent exists. It intentionally keeps the legacy direct-parent check.
-/// Use `otel::instrument_on_error` to decide retention from the operation's final Result.
-/// Local debug lifecycle output can still display suppressed spans; only collector export is gated.
-/// Use `limits: TraceCaptureLimits { ... }` before the name to override the default buffer limits.
-#[macro_export]
-macro_rules! otel_span_on_error {
-  (limits: $limits:expr, $name:expr $(, $($fields:tt)*)?) => {{
-    let span = $crate::otel::__tracing::span!(
-      target: $crate::OTEL_TARGET,
-      parent: None,
-      $crate::otel::__tracing::Level::INFO,
-      $name,
-      bd_log.conditional = $crate::otel::__tracing::field::Empty,
-      otel.status_code = $crate::otel::__tracing::field::Empty,
-      otel.status_description = $crate::otel::__tracing::field::Empty
-      $(, $($fields)*)?
-    );
-    $crate::otel::ConditionalTrace::new(span, $limits)
-  }};
-  ($name:expr $(, $($fields:tt)*)?) => {{
-    $crate::otel_span_on_error!(
-      limits: $crate::otel::TraceCaptureLimits::default(),
-      $name $(, $($fields)*)?
-    )
-  }};
 }
 
 #[macro_export]
