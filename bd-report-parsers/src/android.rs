@@ -610,22 +610,30 @@ fn native_path_parser<'a, E: ParseError<MemmapView<'a>>>(
 fn source_location<'a, E: ParseError<MemmapView<'a>>>(
   input: MemmapView<'a>,
 ) -> IResult<MemmapView<'a>, Source, E> {
-  let (remainder, path) = take_while1(|c| c != &b')' && c != &b':').parse(input)?;
-  if remainder.is_empty() || remainder.peek() == Some(b')') {
-    Ok((
-      remainder,
-      Source {
-        path: path.to_string(),
-        lineno: None,
-      },
-    ))
+  // Play services source names can contain both colons and parentheses.
+  let segment = input.take(input.find('\n').unwrap_or(input.len()));
+  let line = segment.as_str();
+  let location = line.strip_suffix(')').unwrap_or(line);
+  let (path, lineno) = if let Some((path, suffix)) = location.rsplit_once(':')
+    && let Ok(number) = suffix.parse()
+  {
+    (path, Some(number))
   } else {
-    map(preceded(tag(":"), decimal::<_, i64, _>), |lineno| Source {
-      path: path.to_string(),
-      lineno: Some(lineno),
-    })
-    .parse(remainder)
+    (location, None)
+  };
+  if path.is_empty() {
+    return Err(nom::Err::Error(E::from_error_kind(
+      input,
+      ErrorKind::TakeWhile1,
+    )));
   }
+  Ok((
+    input.take_from(location.len()),
+    Source {
+      path: path.to_owned(),
+      lineno,
+    },
+  ))
 }
 
 fn anr_name(description: Option<&str>) -> &'static str {
