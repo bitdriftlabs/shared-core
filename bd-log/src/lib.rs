@@ -303,6 +303,7 @@ impl<L, Marker> TargetedLayer<L, Marker> {
 
 struct OtelParent {
   generation: Arc<Generation>,
+  kind: SpanParent,
   managed: Option<ManagedSpan>,
 }
 
@@ -313,6 +314,15 @@ impl OtelParent {
       let state = extensions.get::<OtelSpanState>()?;
       Some(Self {
         generation: state.generation.clone(),
+        kind: if state
+          .managed
+          .as_ref()
+          .is_none_or(|managed| managed.recording)
+        {
+          SpanParent::Recording
+        } else {
+          SpanParent::Suppressed
+        },
         managed: state.managed.as_ref().map(|managed| ManagedSpan {
           recording: managed.allows_child(),
           scope: managed.scope.clone(),
@@ -339,7 +349,10 @@ fn plan_span(
   observation_parent: Option<&SpanRef<'_, Registry>>,
 ) -> SpanDecision {
   let metadata = attrs.metadata();
-  let has_otel_parent = parent.is_some();
+  let parent_kind = parent
+    .as_ref()
+    .map_or(SpanParent::Absent, |parent| parent.kind);
+  let has_otel_parent = parent_kind != SpanParent::Absent;
   let managed = parent.and_then(|parent| parent.managed);
 
   // Empty, static call-site markers carry a default without exporting an OTel attribute.
@@ -378,13 +391,7 @@ fn plan_span(
     Some(RootContext {
       module: metadata.module_path(),
       local_default,
-      parent: if !has_otel_parent {
-        SpanParent::Absent
-      } else if managed.as_ref().is_none_or(|span| span.recording) {
-        SpanParent::Recording
-      } else {
-        SpanParent::Suppressed
-      },
+      parent: parent_kind,
       inherits,
       if_parent,
       fields: &|| root_scope_ref().fields.clone(),
@@ -680,7 +687,13 @@ where
       let observed = state.is_some_and(|state| state.observation.is_some());
       let action = state.filter(|_| routed).and_then(|state| {
         if let Some(filter) = &state.filter {
-          return Some(CloseAction::Filter(filter.clone()));
+          return Some(CloseAction::Filter {
+            filter: filter.clone(),
+            scope: state
+              .managed
+              .as_ref()
+              .and_then(|managed| managed.scope.clone()),
+          });
         }
         let managed = state.managed.as_ref()?;
         Some(CloseAction::Buffer {

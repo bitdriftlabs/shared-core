@@ -391,12 +391,24 @@ pub type ObservationFields = (Fields, Fields);
 
 /// Selects a completed span before export, without buffering or releasing its inherited scope.
 pub trait CloseFilter: Send + Sync {
-  fn keep(&self, span: &SpanData, observed: Option<ObservationFields>) -> bool;
+  /// The inherited scope, if any, can supply context for close observations.
+  fn keep(
+    &self,
+    span: &SpanData,
+    observed: Option<ObservationFields>,
+    scope: Option<&dyn Scope>,
+  ) -> bool;
 }
 
 pub(crate) enum CloseAction {
-  Buffer { scope: Arc<dyn Scope>, root: bool },
-  Filter(Arc<dyn CloseFilter>),
+  Buffer {
+    scope: Arc<dyn Scope>,
+    root: bool,
+  },
+  Filter {
+    filter: Arc<dyn CloseFilter>,
+    scope: Option<Arc<dyn Scope>>,
+  },
 }
 
 type ClosingSpan = (ExportControl, CloseAction, Option<ObservationFields>);

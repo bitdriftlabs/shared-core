@@ -5,15 +5,19 @@
 // you may not use this file except in compliance with the License.
 
 use crate::server_capture::{
+  CloseFilter,
   EventOutput,
   FieldValue,
   Fields,
+  ObservationFields,
   ObservationRule,
   Policy,
   RootContext,
   Scope,
+  SpanParent,
   SpanPlan,
   SpanRoute,
+  UnparentedSpan,
 };
 use crate::span_export::ExportControl;
 use crate::test::TestExporter;
@@ -162,9 +166,18 @@ fn pre_install_parent_does_not_bypass_child_preflight() {
   let (layers, _) = ReloadableLayerStack::new(Vec::new(), exporters.clone());
   tracing::subscriber::with_default(Registry::default().with(layers), || {
     let parent = crate::otel_info_span!("pre-install");
+    assert!(!parent.is_disabled());
+    assert!(!otel::span_is_recorded(&parent));
+    assert!(!otel::span_is_traced(&parent));
     parent.in_scope(|| {
       assert!(!crate::otel_info_span_if_parent!("local-child").is_disabled());
       exporters.replace(Some(sink));
+      assert!(!otel::span_is_recorded(&parent));
+      assert!(!otel::span_is_traced(&parent));
+      let ordinary = tracing::info_span!("ordinary");
+      assert!(!ordinary.is_disabled());
+      assert!(!otel::span_is_recorded(&ordinary));
+      assert!(!otel::span_is_traced(&ordinary));
 
       let evaluated = std::cell::Cell::new(false);
       let child = crate::otel_info_span_if_parent!(
@@ -221,13 +234,16 @@ fn shutdown_drains_current_and_retired_generations() {
 }
 
 #[derive(Default, Debug)]
-struct ProbeScope(Mutex<Vec<(String, bool)>>);
+struct ProbeScope {
+  completed: Mutex<Vec<(String, bool)>>,
+  blocks_children: bool,
+}
 
 impl Scope for ProbeScope {
   fn root_updated(&self) {}
 
   fn captures_children(&self) -> bool {
-    true
+    !self.blocks_children
   }
 
   fn can_release_on(&self, _: &str) -> bool {
@@ -245,14 +261,28 @@ impl Scope for ProbeScope {
     _: Arc<dyn SpanProcessor>,
     _: Option<(Fields, Fields)>,
   ) {
-    self.0.lock().push((span.name.into_owned(), root));
+    self.completed.lock().push((span.name.into_owned(), root));
+  }
+}
+
+struct ProbeFilter(Arc<Mutex<Vec<ObservationFields>>>);
+
+impl CloseFilter for ProbeFilter {
+  fn keep(
+    &self,
+    span: &SpanData,
+    observed: Option<ObservationFields>,
+    _: Option<&dyn Scope>,
+  ) -> bool {
+    self.0.lock().push(observed.unwrap());
+    span.name == "keep-filtered"
   }
 }
 
 #[derive(Default, Debug)]
 struct ProbePolicy {
   scope: Arc<ProbeScope>,
-  observations: Mutex<Vec<(Fields, Fields)>>,
+  observations: Arc<Mutex<Vec<ObservationFields>>>,
   suppressed_actions: AtomicUsize,
 }
 
@@ -260,7 +290,18 @@ impl Policy for ProbePolicy {
   fn span_plan(&self, name: &str, root: Option<RootContext<'_>>) -> SpanPlan {
     let route = match name {
       "managed" => SpanRoute::Capture(self.scope.clone()),
-      "disabled" => SpanRoute::Disable,
+      "disabled" | "disabled-parent" | "preflight-operation" => SpanRoute::Disable,
+      "child-of-pending" => {
+        assert!(root.unwrap().parent == SpanParent::Recording);
+        SpanRoute::Export
+      },
+      "child-of-disabled" => {
+        assert!(root.unwrap().parent == SpanParent::Suppressed);
+        SpanRoute::Export
+      },
+      "keep-filtered" | "drop-filtered" => {
+        SpanRoute::Filter(Arc::new(ProbeFilter(self.observations.clone())))
+      },
       "admitted-child" => {
         assert!(root.unwrap().inherits);
         SpanRoute::Disable
@@ -269,15 +310,32 @@ impl Policy for ProbePolicy {
     };
     SpanPlan {
       route,
-      observations: (name == "disabled").then(|| {
+      observations: matches!(
+        name,
+        "disabled" | "keep-filtered" | "drop-filtered" | "preflight-operation"
+      )
+      .then(|| {
         Arc::from([Arc::new(ObservationRule {
-          span_name: None,
+          span_name: (name == "preflight-operation").then(|| "observed-operation".to_owned()),
           span_fields: ["outcome".to_owned()].into(),
           scope_fields: ["tenant".to_owned()].into(),
           scope_name: Some("ancestor".to_owned()),
         })])
       }),
       scope_fields: (name == "ancestor").then(|| Arc::new(["tenant".to_owned()].into())),
+    }
+  }
+
+  fn unparented_span(
+    &self,
+    callsite: &str,
+    _: &str,
+    effective_name: Option<&str>,
+  ) -> UnparentedSpan {
+    if callsite == "preflight-operation" && effective_name == Some("observed-operation") {
+      UnparentedSpan::Observe
+    } else {
+      UnparentedSpan::Skip
     }
   }
 
@@ -340,6 +398,8 @@ fn policy_routes_capture_observation_and_output_independently() {
       let disabled =
         crate::otel_info_span!("disabled", outcome = tracing::field::Empty, excluded = true);
       disabled.record("outcome", "ok");
+      assert!(otel::span_is_recorded(&disabled));
+      assert!(!otel::span_is_traced(&disabled));
       ancestor.record("tenant", "late");
       drop(disabled);
       drop(crate::otel_info_span_if_parent!("admitted-child"));
@@ -370,7 +430,7 @@ fn policy_routes_capture_observation_and_output_independently() {
     &Fields::from([("tenant", FieldValue::String("late".to_owned()))])
   );
   assert_eq!(
-    *policy.scope.0.lock(),
+    *policy.scope.completed.lock(),
     [
       ("managed-child".to_owned(), false),
       ("managed".to_owned(), true)
@@ -390,4 +450,108 @@ fn policy_routes_capture_observation_and_output_independently() {
   assert!(spans[1].events[0].attributes.iter().any(|attribute| {
     attribute.key.as_str() == "event.name" && attribute.value.as_str() == "visible"
   }));
+}
+
+#[test]
+fn pending_parent_records_but_does_not_admit_children() {
+  let exporter = TestExporter::default();
+  let sink = sink(SimpleSpanProcessor::new(exporter.clone()));
+  let policy = Arc::new(ProbePolicy {
+    scope: Arc::new(ProbeScope {
+      blocks_children: true,
+      ..ProbeScope::default()
+    }),
+    ..ProbePolicy::default()
+  });
+  sink.control.set_server_policy(policy.clone());
+  let exporters = Arc::new(Exporters::default());
+  exporters.replace(Some(sink));
+  let (layers, _) = ReloadableLayerStack::new(Vec::new(), exporters);
+  tracing::subscriber::with_default(Registry::default().with(layers), || {
+    let pending = crate::otel_info_span!("managed");
+    pending.in_scope(|| {
+      assert!(crate::otel_info_span_if_parent!("not-admitted").is_disabled());
+      assert!(!otel::span_is_traced(&crate::otel_info_span!(
+        "child-of-pending"
+      )));
+    });
+    crate::otel_info_span!("disabled-parent").in_scope(|| {
+      assert!(!otel::span_is_traced(&crate::otel_info_span!(
+        "child-of-disabled"
+      )));
+    });
+  });
+  assert_eq!(
+    *policy.scope.completed.lock(),
+    [("managed".to_owned(), true)]
+  );
+  assert_eq!(exporter.exported_spans(), []);
+}
+
+#[test]
+fn close_filter_routes_children_and_consumes_each_observation_once() {
+  let exporter = TestExporter::default();
+  let sink = sink(SimpleSpanProcessor::new(exporter.clone()));
+  let policy = Arc::new(ProbePolicy::default());
+  sink.control.set_server_policy(policy.clone());
+  let exporters = Arc::new(Exporters::default());
+  exporters.replace(Some(sink));
+  let (layers, _) = ReloadableLayerStack::new(Vec::new(), exporters);
+  tracing::subscriber::with_default(Registry::default().with(layers), || {
+    crate::otel_info_span!("managed").in_scope(|| {
+      drop(crate::otel_info_span_if_parent!(
+        "keep-filtered",
+        outcome = "kept"
+      ));
+      drop(crate::otel_info_span_if_parent!(
+        "drop-filtered",
+        outcome = "dropped"
+      ));
+    });
+  });
+  let spans = exporter.exported_spans();
+  assert_eq!(spans.len(), 1);
+  assert_eq!(spans[0].name, "keep-filtered");
+  assert_eq!(
+    *policy.scope.completed.lock(),
+    [("managed".to_owned(), true)]
+  );
+  let observations = policy.observations.lock();
+  assert_eq!(observations.len(), 2);
+  for ((fields, _), outcome) in observations.iter().zip(["kept", "dropped"]) {
+    assert_eq!(
+      fields.get("outcome"),
+      Some(&FieldValue::String(outcome.to_owned()))
+    );
+  }
+}
+
+#[test]
+fn effective_name_reaches_parentless_observation_preflight() {
+  let exporter = TestExporter::default();
+  let sink = sink(SimpleSpanProcessor::new(exporter.clone()));
+  let policy = Arc::new(ProbePolicy::default());
+  sink.control.set_server_policy(policy.clone());
+  let exporters = Arc::new(Exporters::default());
+  exporters.replace(Some(sink));
+  let (layers, _) = ReloadableLayerStack::new(Vec::new(), exporters);
+  tracing::subscriber::with_default(Registry::default().with(layers), || {
+    let span = crate::otel_info_span_if_parent!(
+      effective: "observed-operation", "preflight-operation", outcome = tracing::field::Empty
+    );
+    assert!(otel::span_is_recorded(&span));
+    assert!(!otel::span_is_traced(&span));
+    span.record("outcome", "complete");
+  });
+  assert_eq!(exporter.exported_spans(), []);
+  let observations = policy.observations.lock();
+  assert_eq!(observations.len(), 1);
+  assert_eq!(
+    observations[0].0.get("span_name"),
+    Some(&FieldValue::String("observed-operation".to_owned()))
+  );
+  assert_eq!(
+    observations[0].0.get("outcome"),
+    Some(&FieldValue::String("complete".to_owned()))
+  );
 }

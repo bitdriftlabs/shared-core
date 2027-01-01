@@ -113,8 +113,8 @@ impl<P: SpanProcessor + 'static> SpanProcessor for ExportControlledSpanProcessor
       Some((CloseAction::Buffer { scope, root }, observed)) => {
         scope.complete(span, root, self.inner.clone(), observed);
       },
-      Some((CloseAction::Filter(filter), observed)) => {
-        if filter.keep(&span, observed) {
+      Some((CloseAction::Filter { filter, scope }, observed)) => {
+        if filter.keep(&span, observed, scope.as_deref()) {
           self.inner.on_end(span);
         }
       },

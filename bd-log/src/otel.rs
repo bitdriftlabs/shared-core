@@ -309,23 +309,26 @@ pub fn span_is_traced(span: &tracing::Span) -> bool {
 }
 
 fn span_records(span: &tracing::Span, include_observation: bool) -> bool {
+  if !span.metadata().is_some_and(is_direct_otel_target) {
+    return false;
+  }
   span
     .with_subscriber(|(id, dispatch)| {
       let registered = dispatch
         .downcast_ref::<Registry>()
         .and_then(|registry| registry.span(id));
-      registered.is_none_or(|span| {
-        span
-          .extensions()
-          .get::<crate::OtelSpanState>()
-          .is_none_or(|state| {
-            (include_observation && state.observation.is_some())
-              || state
-                .managed
-                .as_ref()
-                .is_none_or(|managed| managed.recording)
-          })
-      })
+      if let Some(registered) = registered
+        && let Some(state) = registered.extensions().get::<crate::OtelSpanState>()
+      {
+        return (include_observation && state.observation.is_some())
+          || state
+            .managed
+            .as_ref()
+            .is_none_or(|managed| managed.recording);
+      }
+      // Local and fixture layers may not attach routing state. An exporter-managed
+      // pipeline does; don't treat a direct span opened before installation as admitted.
+      dispatch.downcast_ref::<Exporters>().is_none()
     })
     .unwrap_or(false)
 }
