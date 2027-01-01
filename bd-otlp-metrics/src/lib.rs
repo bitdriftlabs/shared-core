@@ -26,6 +26,7 @@ mod offload_test;
 mod delivery_test;
 
 pub mod delivery;
+pub mod exponential;
 pub mod http;
 pub mod metric;
 pub mod offload;
@@ -40,6 +41,7 @@ pub mod protos;
 pub mod retry;
 
 pub use delivery::{BackoffFactory, DeliveryEngine, DeliveryObserver};
+pub use exponential::{ExponentialBucket, ExponentialHistogramData, HistogramResetHint};
 pub use http::{
   HttpRemoteWriteClient,
   HttpRemoteWriteError,

@@ -5,6 +5,7 @@
 // LICENSE.polyform file or at:
 // https://polyformproject.org/wp-content/uploads/2020/06/PolyForm-Shield-1.0.0.txt
 
+use crate::exponential::ExponentialHistogramData;
 use bytes::Bytes;
 use std::fmt::Display;
 use std::hash::Hash;
@@ -39,6 +40,7 @@ pub enum MetricType {
   Summary,
   Timer,
   BulkTimer,
+  ExponentialHistogram,
 }
 
 impl MetricType {
@@ -58,7 +60,9 @@ impl MetricType {
       Self::Counter(_) => b"c",
       Self::DeltaGauge | Self::Gauge => b"g",
       Self::DirectGauge => b"G",
-      Self::Histogram | Self::Summary | Self::BulkTimer => unreachable!(),
+      Self::Histogram | Self::ExponentialHistogram | Self::Summary | Self::BulkTimer => {
+        unreachable!()
+      },
       Self::Timer => b"ms",
     }
   }
@@ -286,6 +290,7 @@ impl PartialEq for SummaryData {
 pub enum MetricValue {
   Simple(f64),
   Histogram(HistogramData),
+  ExponentialHistogram(Box<ExponentialHistogramData>),
   Summary(SummaryData),
   BulkTimer(Vec<f64>),
 }
@@ -295,6 +300,7 @@ impl PartialEq for MetricValue {
     match (self, other) {
       (Self::Simple(lhs), Self::Simple(rhs)) => f64_or_stale_marker_eq(*lhs, *rhs),
       (Self::Histogram(lhs), Self::Histogram(rhs)) => lhs == rhs,
+      (Self::ExponentialHistogram(lhs), Self::ExponentialHistogram(rhs)) => lhs == rhs,
       (Self::Summary(lhs), Self::Summary(rhs)) => lhs == rhs,
       (Self::BulkTimer(lhs), Self::BulkTimer(rhs)) => lhs == rhs,
       _ => false,
@@ -307,7 +313,10 @@ impl MetricValue {
   pub fn to_simple(&self) -> f64 {
     match self {
       Self::Simple(value) => *value,
-      Self::Histogram(_) | Self::Summary(_) | Self::BulkTimer(_) => unreachable!(),
+      Self::Histogram(_)
+      | Self::Summary(_)
+      | Self::BulkTimer(_)
+      | Self::ExponentialHistogram(_) => unreachable!(),
     }
   }
 
@@ -324,7 +333,9 @@ impl MetricValue {
   pub fn to_histogram(&self) -> &HistogramData {
     match self {
       Self::Histogram(histogram) => histogram,
-      Self::Simple(_) | Self::Summary(_) | Self::BulkTimer(_) => unreachable!(),
+      Self::Simple(_) | Self::Summary(_) | Self::BulkTimer(_) | Self::ExponentialHistogram(_) => {
+        unreachable!()
+      },
     }
   }
 
@@ -332,7 +343,9 @@ impl MetricValue {
   pub fn to_summary(&self) -> &SummaryData {
     match self {
       Self::Summary(summary) => summary,
-      Self::Simple(_) | Self::Histogram(_) | Self::BulkTimer(_) => unreachable!(),
+      Self::Simple(_) | Self::Histogram(_) | Self::BulkTimer(_) | Self::ExponentialHistogram(_) => {
+        unreachable!()
+      },
     }
   }
 
@@ -340,7 +353,9 @@ impl MetricValue {
   pub fn to_bulk_timer(&self) -> &[f64] {
     match self {
       Self::BulkTimer(timers) => timers,
-      Self::Simple(_) | Self::Histogram(_) | Self::Summary(_) => unreachable!(),
+      Self::Simple(_) | Self::Histogram(_) | Self::Summary(_) | Self::ExponentialHistogram(_) => {
+        unreachable!()
+      },
     }
   }
 
@@ -348,7 +363,9 @@ impl MetricValue {
   pub fn into_histogram(self) -> HistogramData {
     match self {
       Self::Histogram(histogram) => histogram,
-      Self::Simple(_) | Self::Summary(_) | Self::BulkTimer(_) => unreachable!(),
+      Self::Simple(_) | Self::Summary(_) | Self::BulkTimer(_) | Self::ExponentialHistogram(_) => {
+        unreachable!()
+      },
     }
   }
 
@@ -356,7 +373,9 @@ impl MetricValue {
   pub fn into_summary(self) -> SummaryData {
     match self {
       Self::Summary(summary) => summary,
-      Self::Simple(_) | Self::Histogram(_) | Self::BulkTimer(_) => unreachable!(),
+      Self::Simple(_) | Self::Histogram(_) | Self::BulkTimer(_) | Self::ExponentialHistogram(_) => {
+        unreachable!()
+      },
     }
   }
 
@@ -364,7 +383,9 @@ impl MetricValue {
   pub fn into_bulk_timer(self) -> Vec<f64> {
     match self {
       Self::BulkTimer(timers) => timers,
-      Self::Simple(_) | Self::Histogram(_) | Self::Summary(_) => unreachable!(),
+      Self::Simple(_) | Self::Histogram(_) | Self::Summary(_) | Self::ExponentialHistogram(_) => {
+        unreachable!()
+      },
     }
   }
 }
@@ -413,6 +434,9 @@ impl Metric {
   }
 
   pub fn to_datetime(&self) -> Option<OffsetDateTime> {
+    if let MetricValue::ExponentialHistogram(histogram) = &self.value {
+      return OffsetDateTime::from_unix_timestamp_nanos(histogram.time_unix_nano.into()).ok();
+    }
     OffsetDateTime::from_unix_timestamp(i64::try_from(self.timestamp).unwrap()).ok()
   }
 }
@@ -422,6 +446,7 @@ impl Display for Metric {
     let value = match &self.value {
       MetricValue::Simple(value) => value.to_string(),
       MetricValue::Histogram(_) => "histogram".to_string(),
+      MetricValue::ExponentialHistogram(_) => "exponential_histogram".to_string(),
       MetricValue::Summary(_) => "summary".to_string(),
       MetricValue::BulkTimer(_) => "bulk_timer".to_string(),
     };

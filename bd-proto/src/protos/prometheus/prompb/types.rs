@@ -668,6 +668,775 @@ impl ::protobuf::reflect::ProtobufValue for Exemplar {
     type RuntimeType = ::protobuf::reflect::rt::RuntimeTypeMessage<Self>;
 }
 
+// @@protoc_insertion_point(message:prometheus.Histogram)
+#[derive(PartialEq,Clone,Default,Debug)]
+pub struct Histogram {
+    // message fields
+    // @@protoc_insertion_point(field:prometheus.Histogram.sum)
+    pub sum: f64,
+    // @@protoc_insertion_point(field:prometheus.Histogram.schema)
+    pub schema: i32,
+    // @@protoc_insertion_point(field:prometheus.Histogram.zero_threshold)
+    pub zero_threshold: f64,
+    // @@protoc_insertion_point(field:prometheus.Histogram.negative_spans)
+    pub negative_spans: ::std::vec::Vec<BucketSpan>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.negative_deltas)
+    pub negative_deltas: ::std::vec::Vec<i64>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.negative_counts)
+    pub negative_counts: ::std::vec::Vec<f64>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.positive_spans)
+    pub positive_spans: ::std::vec::Vec<BucketSpan>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.positive_deltas)
+    pub positive_deltas: ::std::vec::Vec<i64>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.positive_counts)
+    pub positive_counts: ::std::vec::Vec<f64>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.reset_hint)
+    pub reset_hint: ::protobuf::EnumOrUnknown<histogram::ResetHint>,
+    // @@protoc_insertion_point(field:prometheus.Histogram.timestamp)
+    pub timestamp: i64,
+    // @@protoc_insertion_point(field:prometheus.Histogram.custom_values)
+    pub custom_values: ::std::vec::Vec<f64>,
+    // message oneof groups
+    pub count: ::std::option::Option<histogram::Count>,
+    pub zero_count: ::std::option::Option<histogram::Zero_count>,
+    // special fields
+    // @@protoc_insertion_point(special_field:prometheus.Histogram.special_fields)
+    pub special_fields: ::protobuf::SpecialFields,
+}
+
+impl<'a> ::std::default::Default for &'a Histogram {
+    fn default() -> &'a Histogram {
+        <Histogram as ::protobuf::Message>::default_instance()
+    }
+}
+
+impl Histogram {
+    pub fn new() -> Histogram {
+        ::std::default::Default::default()
+    }
+
+    // uint64 count_int = 1;
+
+    pub fn count_int(&self) -> u64 {
+        match self.count {
+            ::std::option::Option::Some(histogram::Count::CountInt(v)) => v,
+            _ => 0,
+        }
+    }
+
+    pub fn clear_count_int(&mut self) {
+        self.count = ::std::option::Option::None;
+    }
+
+    pub fn has_count_int(&self) -> bool {
+        match self.count {
+            ::std::option::Option::Some(histogram::Count::CountInt(..)) => true,
+            _ => false,
+        }
+    }
+
+    // Param is passed by value, moved
+    pub fn set_count_int(&mut self, v: u64) {
+        self.count = ::std::option::Option::Some(histogram::Count::CountInt(v))
+    }
+
+    // double count_float = 2;
+
+    pub fn count_float(&self) -> f64 {
+        match self.count {
+            ::std::option::Option::Some(histogram::Count::CountFloat(v)) => v,
+            _ => 0.,
+        }
+    }
+
+    pub fn clear_count_float(&mut self) {
+        self.count = ::std::option::Option::None;
+    }
+
+    pub fn has_count_float(&self) -> bool {
+        match self.count {
+            ::std::option::Option::Some(histogram::Count::CountFloat(..)) => true,
+            _ => false,
+        }
+    }
+
+    // Param is passed by value, moved
+    pub fn set_count_float(&mut self, v: f64) {
+        self.count = ::std::option::Option::Some(histogram::Count::CountFloat(v))
+    }
+
+    // uint64 zero_count_int = 6;
+
+    pub fn zero_count_int(&self) -> u64 {
+        match self.zero_count {
+            ::std::option::Option::Some(histogram::Zero_count::ZeroCountInt(v)) => v,
+            _ => 0,
+        }
+    }
+
+    pub fn clear_zero_count_int(&mut self) {
+        self.zero_count = ::std::option::Option::None;
+    }
+
+    pub fn has_zero_count_int(&self) -> bool {
+        match self.zero_count {
+            ::std::option::Option::Some(histogram::Zero_count::ZeroCountInt(..)) => true,
+            _ => false,
+        }
+    }
+
+    // Param is passed by value, moved
+    pub fn set_zero_count_int(&mut self, v: u64) {
+        self.zero_count = ::std::option::Option::Some(histogram::Zero_count::ZeroCountInt(v))
+    }
+
+    // double zero_count_float = 7;
+
+    pub fn zero_count_float(&self) -> f64 {
+        match self.zero_count {
+            ::std::option::Option::Some(histogram::Zero_count::ZeroCountFloat(v)) => v,
+            _ => 0.,
+        }
+    }
+
+    pub fn clear_zero_count_float(&mut self) {
+        self.zero_count = ::std::option::Option::None;
+    }
+
+    pub fn has_zero_count_float(&self) -> bool {
+        match self.zero_count {
+            ::std::option::Option::Some(histogram::Zero_count::ZeroCountFloat(..)) => true,
+            _ => false,
+        }
+    }
+
+    // Param is passed by value, moved
+    pub fn set_zero_count_float(&mut self, v: f64) {
+        self.zero_count = ::std::option::Option::Some(histogram::Zero_count::ZeroCountFloat(v))
+    }
+
+    fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
+        let mut fields = ::std::vec::Vec::with_capacity(16);
+        let mut oneofs = ::std::vec::Vec::with_capacity(2);
+        fields.push(::protobuf::reflect::rt::v2::make_oneof_copy_has_get_set_simpler_accessors::<_, _>(
+            "count_int",
+            Histogram::has_count_int,
+            Histogram::count_int,
+            Histogram::set_count_int,
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_oneof_copy_has_get_set_simpler_accessors::<_, _>(
+            "count_float",
+            Histogram::has_count_float,
+            Histogram::count_float,
+            Histogram::set_count_float,
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "sum",
+            |m: &Histogram| { &m.sum },
+            |m: &mut Histogram| { &mut m.sum },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "schema",
+            |m: &Histogram| { &m.schema },
+            |m: &mut Histogram| { &mut m.schema },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "zero_threshold",
+            |m: &Histogram| { &m.zero_threshold },
+            |m: &mut Histogram| { &mut m.zero_threshold },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_oneof_copy_has_get_set_simpler_accessors::<_, _>(
+            "zero_count_int",
+            Histogram::has_zero_count_int,
+            Histogram::zero_count_int,
+            Histogram::set_zero_count_int,
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_oneof_copy_has_get_set_simpler_accessors::<_, _>(
+            "zero_count_float",
+            Histogram::has_zero_count_float,
+            Histogram::zero_count_float,
+            Histogram::set_zero_count_float,
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "negative_spans",
+            |m: &Histogram| { &m.negative_spans },
+            |m: &mut Histogram| { &mut m.negative_spans },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "negative_deltas",
+            |m: &Histogram| { &m.negative_deltas },
+            |m: &mut Histogram| { &mut m.negative_deltas },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "negative_counts",
+            |m: &Histogram| { &m.negative_counts },
+            |m: &mut Histogram| { &mut m.negative_counts },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "positive_spans",
+            |m: &Histogram| { &m.positive_spans },
+            |m: &mut Histogram| { &mut m.positive_spans },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "positive_deltas",
+            |m: &Histogram| { &m.positive_deltas },
+            |m: &mut Histogram| { &mut m.positive_deltas },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "positive_counts",
+            |m: &Histogram| { &m.positive_counts },
+            |m: &mut Histogram| { &mut m.positive_counts },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "reset_hint",
+            |m: &Histogram| { &m.reset_hint },
+            |m: &mut Histogram| { &mut m.reset_hint },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "timestamp",
+            |m: &Histogram| { &m.timestamp },
+            |m: &mut Histogram| { &mut m.timestamp },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "custom_values",
+            |m: &Histogram| { &m.custom_values },
+            |m: &mut Histogram| { &mut m.custom_values },
+        ));
+        oneofs.push(histogram::Count::generated_oneof_descriptor_data());
+        oneofs.push(histogram::Zero_count::generated_oneof_descriptor_data());
+        ::protobuf::reflect::GeneratedMessageDescriptorData::new_2::<Histogram>(
+            "Histogram",
+            fields,
+            oneofs,
+        )
+    }
+}
+
+impl ::protobuf::Message for Histogram {
+    const NAME: &'static str = "Histogram";
+
+    fn is_initialized(&self) -> bool {
+        true
+    }
+
+    fn merge_from(&mut self, is: &mut ::protobuf::CodedInputStream<'_>) -> ::protobuf::Result<()> {
+        while let Some(tag) = is.read_raw_tag_or_eof()? {
+            match tag {
+                8 => {
+                    self.count = ::std::option::Option::Some(histogram::Count::CountInt(is.read_uint64()?));
+                },
+                17 => {
+                    self.count = ::std::option::Option::Some(histogram::Count::CountFloat(is.read_double()?));
+                },
+                25 => {
+                    self.sum = is.read_double()?;
+                },
+                32 => {
+                    self.schema = is.read_sint32()?;
+                },
+                41 => {
+                    self.zero_threshold = is.read_double()?;
+                },
+                48 => {
+                    self.zero_count = ::std::option::Option::Some(histogram::Zero_count::ZeroCountInt(is.read_uint64()?));
+                },
+                57 => {
+                    self.zero_count = ::std::option::Option::Some(histogram::Zero_count::ZeroCountFloat(is.read_double()?));
+                },
+                66 => {
+                    self.negative_spans.push(is.read_message()?);
+                },
+                74 => {
+                    is.read_repeated_packed_sint64_into(&mut self.negative_deltas)?;
+                },
+                72 => {
+                    self.negative_deltas.push(is.read_sint64()?);
+                },
+                82 => {
+                    is.read_repeated_packed_double_into(&mut self.negative_counts)?;
+                },
+                81 => {
+                    self.negative_counts.push(is.read_double()?);
+                },
+                90 => {
+                    self.positive_spans.push(is.read_message()?);
+                },
+                98 => {
+                    is.read_repeated_packed_sint64_into(&mut self.positive_deltas)?;
+                },
+                96 => {
+                    self.positive_deltas.push(is.read_sint64()?);
+                },
+                106 => {
+                    is.read_repeated_packed_double_into(&mut self.positive_counts)?;
+                },
+                105 => {
+                    self.positive_counts.push(is.read_double()?);
+                },
+                112 => {
+                    self.reset_hint = is.read_enum_or_unknown()?;
+                },
+                120 => {
+                    self.timestamp = is.read_int64()?;
+                },
+                130 => {
+                    is.read_repeated_packed_double_into(&mut self.custom_values)?;
+                },
+                129 => {
+                    self.custom_values.push(is.read_double()?);
+                },
+                tag => {
+                    ::protobuf::rt::read_unknown_or_skip_group(tag, is, self.special_fields.mut_unknown_fields())?;
+                },
+            };
+        }
+        ::std::result::Result::Ok(())
+    }
+
+    // Compute sizes of nested messages
+    #[allow(unused_variables)]
+    fn compute_size(&self) -> u64 {
+        let mut my_size = 0;
+        if self.sum != 0. {
+            my_size += 1 + 8;
+        }
+        if self.schema != 0 {
+            my_size += ::protobuf::rt::sint32_size(4, self.schema);
+        }
+        if self.zero_threshold != 0. {
+            my_size += 1 + 8;
+        }
+        for value in &self.negative_spans {
+            let len = value.compute_size();
+            my_size += 1 + ::protobuf::rt::compute_raw_varint64_size(len) + len;
+        };
+        my_size += ::protobuf::rt::vec_packed_sint64_size(9, &self.negative_deltas);
+        my_size += ::protobuf::rt::vec_packed_double_size(10, &self.negative_counts);
+        for value in &self.positive_spans {
+            let len = value.compute_size();
+            my_size += 1 + ::protobuf::rt::compute_raw_varint64_size(len) + len;
+        };
+        my_size += ::protobuf::rt::vec_packed_sint64_size(12, &self.positive_deltas);
+        my_size += ::protobuf::rt::vec_packed_double_size(13, &self.positive_counts);
+        if self.reset_hint != ::protobuf::EnumOrUnknown::new(histogram::ResetHint::UNKNOWN) {
+            my_size += ::protobuf::rt::int32_size(14, self.reset_hint.value());
+        }
+        if self.timestamp != 0 {
+            my_size += ::protobuf::rt::int64_size(15, self.timestamp);
+        }
+        my_size += ::protobuf::rt::vec_packed_double_size(16, &self.custom_values);
+        if let ::std::option::Option::Some(ref v) = self.count {
+            match v {
+                &histogram::Count::CountInt(v) => {
+                    my_size += ::protobuf::rt::uint64_size(1, v);
+                },
+                &histogram::Count::CountFloat(v) => {
+                    my_size += 1 + 8;
+                },
+            };
+        }
+        if let ::std::option::Option::Some(ref v) = self.zero_count {
+            match v {
+                &histogram::Zero_count::ZeroCountInt(v) => {
+                    my_size += ::protobuf::rt::uint64_size(6, v);
+                },
+                &histogram::Zero_count::ZeroCountFloat(v) => {
+                    my_size += 1 + 8;
+                },
+            };
+        }
+        my_size += ::protobuf::rt::unknown_fields_size(self.special_fields.unknown_fields());
+        self.special_fields.cached_size().set(my_size as u32);
+        my_size
+    }
+
+    fn write_to_with_cached_sizes(&self, os: &mut ::protobuf::CodedOutputStream<'_>) -> ::protobuf::Result<()> {
+        if self.sum != 0. {
+            os.write_double(3, self.sum)?;
+        }
+        if self.schema != 0 {
+            os.write_sint32(4, self.schema)?;
+        }
+        if self.zero_threshold != 0. {
+            os.write_double(5, self.zero_threshold)?;
+        }
+        for v in &self.negative_spans {
+            ::protobuf::rt::write_message_field_with_cached_size(8, v, os)?;
+        };
+        os.write_repeated_packed_sint64(9, &self.negative_deltas)?;
+        os.write_repeated_packed_double(10, &self.negative_counts)?;
+        for v in &self.positive_spans {
+            ::protobuf::rt::write_message_field_with_cached_size(11, v, os)?;
+        };
+        os.write_repeated_packed_sint64(12, &self.positive_deltas)?;
+        os.write_repeated_packed_double(13, &self.positive_counts)?;
+        if self.reset_hint != ::protobuf::EnumOrUnknown::new(histogram::ResetHint::UNKNOWN) {
+            os.write_enum(14, ::protobuf::EnumOrUnknown::value(&self.reset_hint))?;
+        }
+        if self.timestamp != 0 {
+            os.write_int64(15, self.timestamp)?;
+        }
+        os.write_repeated_packed_double(16, &self.custom_values)?;
+        if let ::std::option::Option::Some(ref v) = self.count {
+            match v {
+                &histogram::Count::CountInt(v) => {
+                    os.write_uint64(1, v)?;
+                },
+                &histogram::Count::CountFloat(v) => {
+                    os.write_double(2, v)?;
+                },
+            };
+        }
+        if let ::std::option::Option::Some(ref v) = self.zero_count {
+            match v {
+                &histogram::Zero_count::ZeroCountInt(v) => {
+                    os.write_uint64(6, v)?;
+                },
+                &histogram::Zero_count::ZeroCountFloat(v) => {
+                    os.write_double(7, v)?;
+                },
+            };
+        }
+        os.write_unknown_fields(self.special_fields.unknown_fields())?;
+        ::std::result::Result::Ok(())
+    }
+
+    fn special_fields(&self) -> &::protobuf::SpecialFields {
+        &self.special_fields
+    }
+
+    fn mut_special_fields(&mut self) -> &mut ::protobuf::SpecialFields {
+        &mut self.special_fields
+    }
+
+    fn new() -> Histogram {
+        Histogram::new()
+    }
+
+    fn clear(&mut self) {
+        self.count = ::std::option::Option::None;
+        self.count = ::std::option::Option::None;
+        self.sum = 0.;
+        self.schema = 0;
+        self.zero_threshold = 0.;
+        self.zero_count = ::std::option::Option::None;
+        self.zero_count = ::std::option::Option::None;
+        self.negative_spans.clear();
+        self.negative_deltas.clear();
+        self.negative_counts.clear();
+        self.positive_spans.clear();
+        self.positive_deltas.clear();
+        self.positive_counts.clear();
+        self.reset_hint = ::protobuf::EnumOrUnknown::new(histogram::ResetHint::UNKNOWN);
+        self.timestamp = 0;
+        self.custom_values.clear();
+        self.special_fields.clear();
+    }
+
+    fn default_instance() -> &'static Histogram {
+        static instance: Histogram = Histogram {
+            sum: 0.,
+            schema: 0,
+            zero_threshold: 0.,
+            negative_spans: ::std::vec::Vec::new(),
+            negative_deltas: ::std::vec::Vec::new(),
+            negative_counts: ::std::vec::Vec::new(),
+            positive_spans: ::std::vec::Vec::new(),
+            positive_deltas: ::std::vec::Vec::new(),
+            positive_counts: ::std::vec::Vec::new(),
+            reset_hint: ::protobuf::EnumOrUnknown::from_i32(0),
+            timestamp: 0,
+            custom_values: ::std::vec::Vec::new(),
+            count: ::std::option::Option::None,
+            zero_count: ::std::option::Option::None,
+            special_fields: ::protobuf::SpecialFields::new(),
+        };
+        &instance
+    }
+}
+
+impl ::protobuf::MessageFull for Histogram {
+    fn descriptor() -> ::protobuf::reflect::MessageDescriptor {
+        static descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::MessageDescriptor> = ::protobuf::rt::Lazy::new();
+        descriptor.get(|| file_descriptor().message_by_package_relative_name("Histogram").unwrap()).clone()
+    }
+}
+
+impl ::std::fmt::Display for Histogram {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::protobuf::text_format::fmt(self, f)
+    }
+}
+
+impl ::protobuf::reflect::ProtobufValue for Histogram {
+    type RuntimeType = ::protobuf::reflect::rt::RuntimeTypeMessage<Self>;
+}
+
+/// Nested message and enums of message `Histogram`
+pub mod histogram {
+
+    #[derive(Clone,PartialEq,Debug)]
+    // @@protoc_insertion_point(oneof:prometheus.Histogram.count)
+    pub enum Count {
+        // @@protoc_insertion_point(oneof_field:prometheus.Histogram.count_int)
+        CountInt(u64),
+        // @@protoc_insertion_point(oneof_field:prometheus.Histogram.count_float)
+        CountFloat(f64),
+    }
+
+    impl ::protobuf::Oneof for Count {
+    }
+
+    impl ::protobuf::OneofFull for Count {
+        fn descriptor() -> ::protobuf::reflect::OneofDescriptor {
+            static descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::OneofDescriptor> = ::protobuf::rt::Lazy::new();
+            descriptor.get(|| <super::Histogram as ::protobuf::MessageFull>::descriptor().oneof_by_name("count").unwrap()).clone()
+        }
+    }
+
+    impl Count {
+        pub(in super) fn generated_oneof_descriptor_data() -> ::protobuf::reflect::GeneratedOneofDescriptorData {
+            ::protobuf::reflect::GeneratedOneofDescriptorData::new::<Count>("count")
+        }
+    }
+
+    #[derive(Clone,PartialEq,Debug)]
+    // @@protoc_insertion_point(oneof:prometheus.Histogram.zero_count)
+    pub enum Zero_count {
+        // @@protoc_insertion_point(oneof_field:prometheus.Histogram.zero_count_int)
+        ZeroCountInt(u64),
+        // @@protoc_insertion_point(oneof_field:prometheus.Histogram.zero_count_float)
+        ZeroCountFloat(f64),
+    }
+
+    impl ::protobuf::Oneof for Zero_count {
+    }
+
+    impl ::protobuf::OneofFull for Zero_count {
+        fn descriptor() -> ::protobuf::reflect::OneofDescriptor {
+            static descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::OneofDescriptor> = ::protobuf::rt::Lazy::new();
+            descriptor.get(|| <super::Histogram as ::protobuf::MessageFull>::descriptor().oneof_by_name("zero_count").unwrap()).clone()
+        }
+    }
+
+    impl Zero_count {
+        pub(in super) fn generated_oneof_descriptor_data() -> ::protobuf::reflect::GeneratedOneofDescriptorData {
+            ::protobuf::reflect::GeneratedOneofDescriptorData::new::<Zero_count>("zero_count")
+        }
+    }
+    #[derive(Clone,Copy,PartialEq,Eq,Debug,Hash)]
+    // @@protoc_insertion_point(enum:prometheus.Histogram.ResetHint)
+    pub enum ResetHint {
+        // @@protoc_insertion_point(enum_value:prometheus.Histogram.ResetHint.UNKNOWN)
+        UNKNOWN = 0,
+        // @@protoc_insertion_point(enum_value:prometheus.Histogram.ResetHint.YES)
+        YES = 1,
+        // @@protoc_insertion_point(enum_value:prometheus.Histogram.ResetHint.NO)
+        NO = 2,
+        // @@protoc_insertion_point(enum_value:prometheus.Histogram.ResetHint.GAUGE)
+        GAUGE = 3,
+    }
+
+    impl ::protobuf::Enum for ResetHint {
+        const NAME: &'static str = "ResetHint";
+
+        fn value(&self) -> i32 {
+            *self as i32
+        }
+
+        fn from_i32(value: i32) -> ::std::option::Option<ResetHint> {
+            match value {
+                0 => ::std::option::Option::Some(ResetHint::UNKNOWN),
+                1 => ::std::option::Option::Some(ResetHint::YES),
+                2 => ::std::option::Option::Some(ResetHint::NO),
+                3 => ::std::option::Option::Some(ResetHint::GAUGE),
+                _ => ::std::option::Option::None
+            }
+        }
+
+        fn from_str(str: &str) -> ::std::option::Option<ResetHint> {
+            match str {
+                "UNKNOWN" => ::std::option::Option::Some(ResetHint::UNKNOWN),
+                "YES" => ::std::option::Option::Some(ResetHint::YES),
+                "NO" => ::std::option::Option::Some(ResetHint::NO),
+                "GAUGE" => ::std::option::Option::Some(ResetHint::GAUGE),
+                _ => ::std::option::Option::None
+            }
+        }
+
+        const VALUES: &'static [ResetHint] = &[
+            ResetHint::UNKNOWN,
+            ResetHint::YES,
+            ResetHint::NO,
+            ResetHint::GAUGE,
+        ];
+    }
+
+    impl ::protobuf::EnumFull for ResetHint {
+        fn enum_descriptor() -> ::protobuf::reflect::EnumDescriptor {
+            static descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::EnumDescriptor> = ::protobuf::rt::Lazy::new();
+            descriptor.get(|| super::file_descriptor().enum_by_package_relative_name("Histogram.ResetHint").unwrap()).clone()
+        }
+
+        fn descriptor(&self) -> ::protobuf::reflect::EnumValueDescriptor {
+            let index = *self as usize;
+            Self::enum_descriptor().value_by_index(index)
+        }
+    }
+
+    impl ::std::default::Default for ResetHint {
+        fn default() -> Self {
+            ResetHint::UNKNOWN
+        }
+    }
+
+    impl ResetHint {
+        pub(in super) fn generated_enum_descriptor_data() -> ::protobuf::reflect::GeneratedEnumDescriptorData {
+            ::protobuf::reflect::GeneratedEnumDescriptorData::new::<ResetHint>("Histogram.ResetHint")
+        }
+    }
+}
+
+// @@protoc_insertion_point(message:prometheus.BucketSpan)
+#[derive(PartialEq,Clone,Default,Debug)]
+pub struct BucketSpan {
+    // message fields
+    // @@protoc_insertion_point(field:prometheus.BucketSpan.offset)
+    pub offset: i32,
+    // @@protoc_insertion_point(field:prometheus.BucketSpan.length)
+    pub length: u32,
+    // special fields
+    // @@protoc_insertion_point(special_field:prometheus.BucketSpan.special_fields)
+    pub special_fields: ::protobuf::SpecialFields,
+}
+
+impl<'a> ::std::default::Default for &'a BucketSpan {
+    fn default() -> &'a BucketSpan {
+        <BucketSpan as ::protobuf::Message>::default_instance()
+    }
+}
+
+impl BucketSpan {
+    pub fn new() -> BucketSpan {
+        ::std::default::Default::default()
+    }
+
+    fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
+        let mut fields = ::std::vec::Vec::with_capacity(2);
+        let mut oneofs = ::std::vec::Vec::with_capacity(0);
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "offset",
+            |m: &BucketSpan| { &m.offset },
+            |m: &mut BucketSpan| { &mut m.offset },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_simpler_field_accessor::<_, _>(
+            "length",
+            |m: &BucketSpan| { &m.length },
+            |m: &mut BucketSpan| { &mut m.length },
+        ));
+        ::protobuf::reflect::GeneratedMessageDescriptorData::new_2::<BucketSpan>(
+            "BucketSpan",
+            fields,
+            oneofs,
+        )
+    }
+}
+
+impl ::protobuf::Message for BucketSpan {
+    const NAME: &'static str = "BucketSpan";
+
+    fn is_initialized(&self) -> bool {
+        true
+    }
+
+    fn merge_from(&mut self, is: &mut ::protobuf::CodedInputStream<'_>) -> ::protobuf::Result<()> {
+        while let Some(tag) = is.read_raw_tag_or_eof()? {
+            match tag {
+                8 => {
+                    self.offset = is.read_sint32()?;
+                },
+                16 => {
+                    self.length = is.read_uint32()?;
+                },
+                tag => {
+                    ::protobuf::rt::read_unknown_or_skip_group(tag, is, self.special_fields.mut_unknown_fields())?;
+                },
+            };
+        }
+        ::std::result::Result::Ok(())
+    }
+
+    // Compute sizes of nested messages
+    #[allow(unused_variables)]
+    fn compute_size(&self) -> u64 {
+        let mut my_size = 0;
+        if self.offset != 0 {
+            my_size += ::protobuf::rt::sint32_size(1, self.offset);
+        }
+        if self.length != 0 {
+            my_size += ::protobuf::rt::uint32_size(2, self.length);
+        }
+        my_size += ::protobuf::rt::unknown_fields_size(self.special_fields.unknown_fields());
+        self.special_fields.cached_size().set(my_size as u32);
+        my_size
+    }
+
+    fn write_to_with_cached_sizes(&self, os: &mut ::protobuf::CodedOutputStream<'_>) -> ::protobuf::Result<()> {
+        if self.offset != 0 {
+            os.write_sint32(1, self.offset)?;
+        }
+        if self.length != 0 {
+            os.write_uint32(2, self.length)?;
+        }
+        os.write_unknown_fields(self.special_fields.unknown_fields())?;
+        ::std::result::Result::Ok(())
+    }
+
+    fn special_fields(&self) -> &::protobuf::SpecialFields {
+        &self.special_fields
+    }
+
+    fn mut_special_fields(&mut self) -> &mut ::protobuf::SpecialFields {
+        &mut self.special_fields
+    }
+
+    fn new() -> BucketSpan {
+        BucketSpan::new()
+    }
+
+    fn clear(&mut self) {
+        self.offset = 0;
+        self.length = 0;
+        self.special_fields.clear();
+    }
+
+    fn default_instance() -> &'static BucketSpan {
+        static instance: BucketSpan = BucketSpan {
+            offset: 0,
+            length: 0,
+            special_fields: ::protobuf::SpecialFields::new(),
+        };
+        &instance
+    }
+}
+
+impl ::protobuf::MessageFull for BucketSpan {
+    fn descriptor() -> ::protobuf::reflect::MessageDescriptor {
+        static descriptor: ::protobuf::rt::Lazy<::protobuf::reflect::MessageDescriptor> = ::protobuf::rt::Lazy::new();
+        descriptor.get(|| file_descriptor().message_by_package_relative_name("BucketSpan").unwrap()).clone()
+    }
+}
+
+impl ::std::fmt::Display for BucketSpan {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::protobuf::text_format::fmt(self, f)
+    }
+}
+
+impl ::protobuf::reflect::ProtobufValue for BucketSpan {
+    type RuntimeType = ::protobuf::reflect::rt::RuntimeTypeMessage<Self>;
+}
+
 // @@protoc_insertion_point(message:prometheus.TimeSeries)
 #[derive(PartialEq,Clone,Default,Debug)]
 pub struct TimeSeries {
@@ -678,6 +1447,8 @@ pub struct TimeSeries {
     pub samples: ::std::vec::Vec<Sample>,
     // @@protoc_insertion_point(field:prometheus.TimeSeries.exemplars)
     pub exemplars: ::std::vec::Vec<Exemplar>,
+    // @@protoc_insertion_point(field:prometheus.TimeSeries.histograms)
+    pub histograms: ::std::vec::Vec<Histogram>,
     // special fields
     // @@protoc_insertion_point(special_field:prometheus.TimeSeries.special_fields)
     pub special_fields: ::protobuf::SpecialFields,
@@ -695,7 +1466,7 @@ impl TimeSeries {
     }
 
     fn generated_message_descriptor_data() -> ::protobuf::reflect::GeneratedMessageDescriptorData {
-        let mut fields = ::std::vec::Vec::with_capacity(3);
+        let mut fields = ::std::vec::Vec::with_capacity(4);
         let mut oneofs = ::std::vec::Vec::with_capacity(0);
         fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
             "labels",
@@ -711,6 +1482,11 @@ impl TimeSeries {
             "exemplars",
             |m: &TimeSeries| { &m.exemplars },
             |m: &mut TimeSeries| { &mut m.exemplars },
+        ));
+        fields.push(::protobuf::reflect::rt::v2::make_vec_simpler_accessor::<_, _>(
+            "histograms",
+            |m: &TimeSeries| { &m.histograms },
+            |m: &mut TimeSeries| { &mut m.histograms },
         ));
         ::protobuf::reflect::GeneratedMessageDescriptorData::new_2::<TimeSeries>(
             "TimeSeries",
@@ -739,6 +1515,9 @@ impl ::protobuf::Message for TimeSeries {
                 26 => {
                     self.exemplars.push(is.read_message()?);
                 },
+                34 => {
+                    self.histograms.push(is.read_message()?);
+                },
                 tag => {
                     ::protobuf::rt::read_unknown_or_skip_group(tag, is, self.special_fields.mut_unknown_fields())?;
                 },
@@ -763,6 +1542,10 @@ impl ::protobuf::Message for TimeSeries {
             let len = value.compute_size();
             my_size += 1 + ::protobuf::rt::compute_raw_varint64_size(len) + len;
         };
+        for value in &self.histograms {
+            let len = value.compute_size();
+            my_size += 1 + ::protobuf::rt::compute_raw_varint64_size(len) + len;
+        };
         my_size += ::protobuf::rt::unknown_fields_size(self.special_fields.unknown_fields());
         self.special_fields.cached_size().set(my_size as u32);
         my_size
@@ -777,6 +1560,9 @@ impl ::protobuf::Message for TimeSeries {
         };
         for v in &self.exemplars {
             ::protobuf::rt::write_message_field_with_cached_size(3, v, os)?;
+        };
+        for v in &self.histograms {
+            ::protobuf::rt::write_message_field_with_cached_size(4, v, os)?;
         };
         os.write_unknown_fields(self.special_fields.unknown_fields())?;
         ::std::result::Result::Ok(())
@@ -798,6 +1584,7 @@ impl ::protobuf::Message for TimeSeries {
         self.labels.clear();
         self.samples.clear();
         self.exemplars.clear();
+        self.histograms.clear();
         self.special_fields.clear();
     }
 
@@ -806,6 +1593,7 @@ impl ::protobuf::Message for TimeSeries {
             labels: ::std::vec::Vec::new(),
             samples: ::std::vec::Vec::new(),
             exemplars: ::std::vec::Vec::new(),
+            histograms: ::std::vec::Vec::new(),
             special_fields: ::protobuf::SpecialFields::new(),
         };
         &instance
@@ -1955,30 +2743,50 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     \x03(\x01R\nbulkValues\"i\n\x08Exemplar\x12)\n\x06labels\x18\x01\x20\x03\
     (\x0b2\x11.prometheus.LabelR\x06labels\x12\x14\n\x05value\x18\x02\x20\
     \x01(\x01R\x05value\x12\x1c\n\ttimestamp\x18\x03\x20\x01(\x03R\ttimestam\
-    p\"\x99\x01\n\nTimeSeries\x12)\n\x06labels\x18\x01\x20\x03(\x0b2\x11.pro\
-    metheus.LabelR\x06labels\x12,\n\x07samples\x18\x02\x20\x03(\x0b2\x12.pro\
-    metheus.SampleR\x07samples\x122\n\texemplars\x18\x03\x20\x03(\x0b2\x14.p\
-    rometheus.ExemplarR\texemplars\"1\n\x05Label\x12\x12\n\x04name\x18\x01\
-    \x20\x01(\tR\x04name\x12\x14\n\x05value\x18\x02\x20\x01(\tR\x05value\"3\
-    \n\x06Labels\x12)\n\x06labels\x18\x01\x20\x03(\x0b2\x11.prometheus.Label\
-    R\x06labels\"\x95\x01\n\x0cLabelMatcher\x121\n\x04type\x18\x01\x20\x01(\
-    \x0e2\x1d.prometheus.LabelMatcher.TypeR\x04type\x12\x12\n\x04name\x18\
-    \x02\x20\x01(\tR\x04name\x12\x14\n\x05value\x18\x03\x20\x01(\tR\x05value\
-    \"(\n\x04Type\x12\x06\n\x02EQ\x10\0\x12\x07\n\x03NEQ\x10\x01\x12\x06\n\
-    \x02RE\x10\x02\x12\x07\n\x03NRE\x10\x03\"\xb1\x01\n\tReadHints\x12\x17\n\
-    \x07step_ms\x18\x01\x20\x01(\x03R\x06stepMs\x12\x12\n\x04func\x18\x02\
-    \x20\x01(\tR\x04func\x12\x19\n\x08start_ms\x18\x03\x20\x01(\x03R\x07star\
-    tMs\x12\x15\n\x06end_ms\x18\x04\x20\x01(\x03R\x05endMs\x12\x1a\n\x08grou\
-    ping\x18\x05\x20\x03(\tR\x08grouping\x12\x0e\n\x02by\x18\x06\x20\x01(\
-    \x08R\x02by\x12\x19\n\x08range_ms\x18\x07\x20\x01(\x03R\x07rangeMs\"\xad\
-    \x01\n\x05Chunk\x12\x1e\n\x0bmin_time_ms\x18\x01\x20\x01(\x03R\tminTimeM\
-    s\x12\x1e\n\x0bmax_time_ms\x18\x02\x20\x01(\x03R\tmaxTimeMs\x12.\n\x04ty\
-    pe\x18\x03\x20\x01(\x0e2\x1a.prometheus.Chunk.EncodingR\x04type\x12\x12\
-    \n\x04data\x18\x04\x20\x01(\x0cR\x04data\"\x20\n\x08Encoding\x12\x0b\n\
-    \x07UNKNOWN\x10\0\x12\x07\n\x03XOR\x10\x01\"e\n\rChunkedSeries\x12)\n\
-    \x06labels\x18\x01\x20\x03(\x0b2\x11.prometheus.LabelR\x06labels\x12)\n\
-    \x06chunks\x18\x02\x20\x03(\x0b2\x11.prometheus.ChunkR\x06chunksb\x06pro\
-    to3\
+    p\"\xe4\x05\n\tHistogram\x12\x1d\n\tcount_int\x18\x01\x20\x01(\x04H\0R\
+    \x08countInt\x12!\n\x0bcount_float\x18\x02\x20\x01(\x01H\0R\ncountFloat\
+    \x12\x10\n\x03sum\x18\x03\x20\x01(\x01R\x03sum\x12\x16\n\x06schema\x18\
+    \x04\x20\x01(\x11R\x06schema\x12%\n\x0ezero_threshold\x18\x05\x20\x01(\
+    \x01R\rzeroThreshold\x12&\n\x0ezero_count_int\x18\x06\x20\x01(\x04H\x01R\
+    \x0czeroCountInt\x12*\n\x10zero_count_float\x18\x07\x20\x01(\x01H\x01R\
+    \x0ezeroCountFloat\x12=\n\x0enegative_spans\x18\x08\x20\x03(\x0b2\x16.pr\
+    ometheus.BucketSpanR\rnegativeSpans\x12'\n\x0fnegative_deltas\x18\t\x20\
+    \x03(\x12R\x0enegativeDeltas\x12'\n\x0fnegative_counts\x18\n\x20\x03(\
+    \x01R\x0enegativeCounts\x12=\n\x0epositive_spans\x18\x0b\x20\x03(\x0b2\
+    \x16.prometheus.BucketSpanR\rpositiveSpans\x12'\n\x0fpositive_deltas\x18\
+    \x0c\x20\x03(\x12R\x0epositiveDeltas\x12'\n\x0fpositive_counts\x18\r\x20\
+    \x03(\x01R\x0epositiveCounts\x12>\n\nreset_hint\x18\x0e\x20\x01(\x0e2\
+    \x1f.prometheus.Histogram.ResetHintR\tresetHint\x12\x1c\n\ttimestamp\x18\
+    \x0f\x20\x01(\x03R\ttimestamp\x12#\n\rcustom_values\x18\x10\x20\x03(\x01\
+    R\x0ccustomValues\"4\n\tResetHint\x12\x0b\n\x07UNKNOWN\x10\0\x12\x07\n\
+    \x03YES\x10\x01\x12\x06\n\x02NO\x10\x02\x12\t\n\x05GAUGE\x10\x03B\x07\n\
+    \x05countB\x0c\n\nzero_count\"<\n\nBucketSpan\x12\x16\n\x06offset\x18\
+    \x01\x20\x01(\x11R\x06offset\x12\x16\n\x06length\x18\x02\x20\x01(\rR\x06\
+    length\"\xd0\x01\n\nTimeSeries\x12)\n\x06labels\x18\x01\x20\x03(\x0b2\
+    \x11.prometheus.LabelR\x06labels\x12,\n\x07samples\x18\x02\x20\x03(\x0b2\
+    \x12.prometheus.SampleR\x07samples\x122\n\texemplars\x18\x03\x20\x03(\
+    \x0b2\x14.prometheus.ExemplarR\texemplars\x125\n\nhistograms\x18\x04\x20\
+    \x03(\x0b2\x15.prometheus.HistogramR\nhistograms\"1\n\x05Label\x12\x12\n\
+    \x04name\x18\x01\x20\x01(\tR\x04name\x12\x14\n\x05value\x18\x02\x20\x01(\
+    \tR\x05value\"3\n\x06Labels\x12)\n\x06labels\x18\x01\x20\x03(\x0b2\x11.p\
+    rometheus.LabelR\x06labels\"\x95\x01\n\x0cLabelMatcher\x121\n\x04type\
+    \x18\x01\x20\x01(\x0e2\x1d.prometheus.LabelMatcher.TypeR\x04type\x12\x12\
+    \n\x04name\x18\x02\x20\x01(\tR\x04name\x12\x14\n\x05value\x18\x03\x20\
+    \x01(\tR\x05value\"(\n\x04Type\x12\x06\n\x02EQ\x10\0\x12\x07\n\x03NEQ\
+    \x10\x01\x12\x06\n\x02RE\x10\x02\x12\x07\n\x03NRE\x10\x03\"\xb1\x01\n\tR\
+    eadHints\x12\x17\n\x07step_ms\x18\x01\x20\x01(\x03R\x06stepMs\x12\x12\n\
+    \x04func\x18\x02\x20\x01(\tR\x04func\x12\x19\n\x08start_ms\x18\x03\x20\
+    \x01(\x03R\x07startMs\x12\x15\n\x06end_ms\x18\x04\x20\x01(\x03R\x05endMs\
+    \x12\x1a\n\x08grouping\x18\x05\x20\x03(\tR\x08grouping\x12\x0e\n\x02by\
+    \x18\x06\x20\x01(\x08R\x02by\x12\x19\n\x08range_ms\x18\x07\x20\x01(\x03R\
+    \x07rangeMs\"\xad\x01\n\x05Chunk\x12\x1e\n\x0bmin_time_ms\x18\x01\x20\
+    \x01(\x03R\tminTimeMs\x12\x1e\n\x0bmax_time_ms\x18\x02\x20\x01(\x03R\tma\
+    xTimeMs\x12.\n\x04type\x18\x03\x20\x01(\x0e2\x1a.prometheus.Chunk.Encodi\
+    ngR\x04type\x12\x12\n\x04data\x18\x04\x20\x01(\x0cR\x04data\"\x20\n\x08E\
+    ncoding\x12\x0b\n\x07UNKNOWN\x10\0\x12\x07\n\x03XOR\x10\x01\"e\n\rChunke\
+    dSeries\x12)\n\x06labels\x18\x01\x20\x03(\x0b2\x11.prometheus.LabelR\x06\
+    labels\x12)\n\x06chunks\x18\x02\x20\x03(\x0b2\x11.prometheus.ChunkR\x06c\
+    hunksb\x06proto3\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file
@@ -1996,10 +2804,12 @@ pub fn file_descriptor() -> &'static ::protobuf::reflect::FileDescriptor {
     file_descriptor.get(|| {
         let generated_file_descriptor = generated_file_descriptor_lazy.get(|| {
             let mut deps = ::std::vec::Vec::with_capacity(0);
-            let mut messages = ::std::vec::Vec::with_capacity(10);
+            let mut messages = ::std::vec::Vec::with_capacity(12);
             messages.push(MetricMetadata::generated_message_descriptor_data());
             messages.push(Sample::generated_message_descriptor_data());
             messages.push(Exemplar::generated_message_descriptor_data());
+            messages.push(Histogram::generated_message_descriptor_data());
+            messages.push(BucketSpan::generated_message_descriptor_data());
             messages.push(TimeSeries::generated_message_descriptor_data());
             messages.push(Label::generated_message_descriptor_data());
             messages.push(Labels::generated_message_descriptor_data());
@@ -2007,8 +2817,9 @@ pub fn file_descriptor() -> &'static ::protobuf::reflect::FileDescriptor {
             messages.push(ReadHints::generated_message_descriptor_data());
             messages.push(Chunk::generated_message_descriptor_data());
             messages.push(ChunkedSeries::generated_message_descriptor_data());
-            let mut enums = ::std::vec::Vec::with_capacity(3);
+            let mut enums = ::std::vec::Vec::with_capacity(4);
             enums.push(metric_metadata::MetricType::generated_enum_descriptor_data());
+            enums.push(histogram::ResetHint::generated_enum_descriptor_data());
             enums.push(label_matcher::Type::generated_enum_descriptor_data());
             enums.push(chunk::Encoding::generated_enum_descriptor_data());
             ::protobuf::reflect::GeneratedFileDescriptor::new_generated(

@@ -11,7 +11,7 @@ mod tests;
 
 use crate::metric::{CounterType, Metric as ModelMetric, MetricType, MetricValue};
 use crate::protos::common::any_value::Value;
-use crate::protos::common::{AnyValue, KeyValue};
+use crate::protos::common::{AnyValue, InstrumentationScope, KeyValue};
 use crate::protos::metrics::metric::Data;
 use crate::protos::metrics::summary_data_point::ValueAtQuantile;
 use crate::protos::metrics::{
@@ -394,18 +394,59 @@ fn make_summary_metric(
 
 #[must_use]
 pub fn encode_otlp_metrics(samples: Vec<ModelMetric>, compression: OtlpCompression) -> Bytes {
-  encode_samples(
-    samples
-      .into_iter()
-      .map(|metric| OtlpMetric {
+  let mut legacy = Vec::new();
+  let mut native = HashMap::<(Chars, CounterType), Vec<_>>::new();
+  for metric in samples {
+    if let MetricValue::ExponentialHistogram(histogram) = &metric.value {
+      let Ok(name) = Chars::from_bytes(metric.get_id().name().clone()) else {
+        continue;
+      };
+      match histogram.to_otlp() {
+        Ok(mut point) => {
+          point.attributes = tags_to_key_value(&metric);
+          native
+            .entry((name, histogram.temporality))
+            .or_default()
+            .push(point);
+        },
+        Err(error) => log::debug!("cannot encode exponential histogram as OTLP: {error}"),
+      }
+    } else {
+      legacy.push(MetricSample::Recorded(OtlpMetric {
         metric,
         start_time_unix_nano: 0,
         is_monotonic: false,
-      })
-      .collect(),
-    compression,
-    false,
-  )
+      }));
+    }
+  }
+  let metrics = make_metrics(legacy, false);
+  let mut alternate = Vec::new();
+  // OTLP metric identity includes scope, name, kind and temporality. A backend may identify
+  // streams by scope and name alone, so reserve a durable scope name for each native temporality.
+  // Do not make the scope depend on whether a classic or other-temporality point happened to
+  // arrive in this batch: the same stream would then change identities across requests.
+  // https://opentelemetry.io/docs/specs/otel/metrics/data-model/#opentelemetry-protocol-data-model
+  for (temporality, scope_name) in [
+    (CounterType::Absolute, "pulse.exponential.cumulative"),
+    (CounterType::Delta, "pulse.exponential.delta"),
+  ] {
+    let scoped: Vec<_> = native
+      .extract_if(|(_, kind), _| *kind == temporality)
+      .map(|((name, _), points)| make_exponential_histogram(name, temporality, points))
+      .collect();
+    if !scoped.is_empty() {
+      alternate.push(ScopeMetrics {
+        scope: Some(InstrumentationScope {
+          name: scope_name.into(),
+          ..Default::default()
+        })
+        .into(),
+        metrics: scoped,
+        ..Default::default()
+      });
+    }
+  }
+  encode_request_with_scopes(metrics, alternate, compression)
 }
 
 pub fn encode_otlp_metrics_with_metadata(
@@ -482,22 +523,28 @@ pub fn encode_otlp_points(
   metrics.extend(
     histograms
       .into_iter()
-      .map(|(name, (temporality, data_points))| Metric {
-        name,
-        data: Some(Data::ExponentialHistogram(ExponentialHistogram {
-          data_points,
-          aggregation_temporality: match temporality {
-            CounterType::Delta => AggregationTemporality::AGGREGATION_TEMPORALITY_DELTA.into(),
-            CounterType::Absolute => {
-              AggregationTemporality::AGGREGATION_TEMPORALITY_CUMULATIVE.into()
-            },
-          },
-          ..Default::default()
-        })),
-        ..Default::default()
-      }),
+      .map(|(name, (temporality, points))| make_exponential_histogram(name, temporality, points)),
   );
   Ok(encode_request(metrics, compression))
+}
+
+fn make_exponential_histogram(
+  name: Chars,
+  temporality: CounterType,
+  data_points: Vec<ExponentialHistogramDataPoint>,
+) -> Metric {
+  Metric {
+    name,
+    data: Some(Data::ExponentialHistogram(ExponentialHistogram {
+      data_points,
+      aggregation_temporality: match temporality {
+        CounterType::Delta => AggregationTemporality::AGGREGATION_TEMPORALITY_DELTA.into(),
+        CounterType::Absolute => AggregationTemporality::AGGREGATION_TEMPORALITY_CUMULATIVE.into(),
+      },
+      ..Default::default()
+    })),
+    ..Default::default()
+  }
 }
 
 fn encode_samples(
@@ -540,7 +587,10 @@ fn make_metrics(
       },
       MetricType::Histogram => make_histogram_metric(samples, name),
       MetricType::Summary => make_summary_metric(samples, name, sort_quantiles),
-      MetricType::DeltaGauge | MetricType::Timer | MetricType::BulkTimer => {
+      MetricType::DeltaGauge
+      | MetricType::Timer
+      | MetricType::BulkTimer
+      | MetricType::ExponentialHistogram => {
         log::warn!("unsupported OTLP metric type: {mtype:?}");
         None
       },
@@ -549,12 +599,26 @@ fn make_metrics(
 }
 
 fn encode_request(metrics: Vec<Metric>, compression: OtlpCompression) -> Bytes {
-  let request = ExportMetricsServiceRequest {
-    resource_metrics: vec![ResourceMetrics {
-      scope_metrics: vec![ScopeMetrics {
+  encode_request_with_scopes(metrics, Vec::new(), compression)
+}
+
+fn encode_request_with_scopes(
+  metrics: Vec<Metric>,
+  mut alternate: Vec<ScopeMetrics>,
+  compression: OtlpCompression,
+) -> Bytes {
+  if !metrics.is_empty() || alternate.is_empty() {
+    alternate.insert(
+      0,
+      ScopeMetrics {
         metrics,
         ..Default::default()
-      }],
+      },
+    );
+  }
+  let request = ExportMetricsServiceRequest {
+    resource_metrics: vec![ResourceMetrics {
+      scope_metrics: alternate,
       ..Default::default()
     }],
     ..Default::default()
